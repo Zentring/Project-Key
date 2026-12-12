@@ -6,6 +6,7 @@
 #include <string>
 
 #include "Engine.h"
+#include "Models.h"
 
 namespace ProjectKey::BigSystem {
 
@@ -83,7 +84,7 @@ int SelfTest() {
   Environment environment;
   MemorySettings settings;
   const Clock::time_point loading = Clock::now();
-  if (!PrepareEnvironment(environment, settings, kModelDirectory)) {
+  if (!PrepareEnvironment(environment, settings, kModelDirectory, kDownloadedModels)) {
     std::printf("Project Key selftest FAIL: cannot load %s\\data.txt\n", kModelDirectory);
     return kExitFailed;
   }
@@ -98,9 +99,11 @@ int SelfTest() {
   const Typing first = TypeToday(engine);
   const Typing again = TypeToday(engine);
   const bool passed = first.inserted == kExpected && again.inserted == kExpected;
-  std::printf("Project Key selftest %s (typed %s; bigram=%d, chars=%d, sentence=%d; load %lld ms, warm-up %lld ms, slowest key %lld ms; "
+  // Which models were loaded: a downloaded release's date, or the installed ones.
+  const std::string release = ModelsVersion(ModelsDirectory(kModelDirectory, kDownloadedModels));
+  std::printf("Project Key selftest %s (typed %s; models %s; bigram=%d, chars=%d, sentence=%d; load %lld ms, warm-up %lld ms, slowest key %lld ms; "
               "keys %s ms, again %s ms)\n",
-              passed ? "OK" : "FAIL", first.inserted.c_str(), environment.bigram != nullptr, environment.chars != nullptr,
+              passed ? "OK" : "FAIL", first.inserted.c_str(), release.empty() ? "installed" : release.c_str(), environment.bigram != nullptr, environment.chars != nullptr,
               environment.sentences != nullptr, loadMilliseconds, warmUpMilliseconds, std::max(first.slowestMilliseconds, again.slowestMilliseconds),
               first.keyMilliseconds.c_str(), again.keyMilliseconds.c_str());
   return passed ? kExitPassed : kExitFailed;

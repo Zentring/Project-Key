@@ -4,9 +4,9 @@
 
 namespace ProjectKey::BigSystem {
 
-bool PrepareEnvironment(Environment& environment, MemorySettings& settings, const std::string& directory) {
-  // No downloaded releases: the installed models are the only ones.
-  if (!UseNewestModels(environment, directory, "")) return false;
+bool PrepareEnvironment(Environment& environment, MemorySettings& settings, const std::string& installed,
+                        const std::string& downloaded) {
+  if (!UseNewestModels(environment, installed, downloaded)) return false;
   environment.userModel = NewUserModel();
   // Empty paths: what the user types is learned for this session only, until a place for it is decided.
   environment.personal = std::make_shared<PersonalModel>();

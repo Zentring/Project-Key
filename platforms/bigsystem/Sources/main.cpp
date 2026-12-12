@@ -34,7 +34,8 @@ int main(int argc, char** argv) {
 
   ProjectKey::Environment environment;
   ProjectKey::BigSystem::MemorySettings settings;
-  if (!ProjectKey::BigSystem::PrepareEnvironment(environment, settings, ProjectKey::BigSystem::kModelDirectory)) {
+  if (!ProjectKey::BigSystem::PrepareEnvironment(environment, settings, ProjectKey::BigSystem::kModelDirectory,
+                                                 ProjectKey::BigSystem::kDownloadedModels)) {
     std::fprintf(stderr, "Project Key: cannot load the models in %s\n", ProjectKey::BigSystem::kModelDirectory);
     return kExitBroken;
   }

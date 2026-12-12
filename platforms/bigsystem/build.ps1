@@ -3,6 +3,11 @@
 # BIGSYSTEM_ROOT) for its C library, C++ runtime and toolchain script, with clang, ld.lld, llvm-ar and
 # cargo; the Windows build run once, for McBopomofo at the pinned commit and the dictionary generated
 # from it; and the trained models (tools/bigram-trainer/fetch-models.sh).
+#
+# The dictionary installed is McBopomofo's own (MIT). This project's data.txt takes words from libchewing
+# (LGPL) and the Ministry of Education's dictionaries (CC BY-ND), which the system does not ship: users
+# download the full models from this project's releases into Models\<date>, and the engine takes the newest.
+# So no models-version.txt is installed either: any downloaded release is newer than none.
 param([string]$BigSystem = $env:BIGSYSTEM_ROOT)
 $ErrorActionPreference = 'Stop'
 if (-not $BigSystem -or -not (Test-Path "$BigSystem\tools\New-NativeCImage.ps1")) {
@@ -22,7 +27,7 @@ $McbCommit = (Get-Content "$Root\MCBOPOMOFO_COMMIT").Trim()
 if ((& git -C $Mcb rev-parse -q --verify HEAD 2>$null) -ne $McbCommit) {
   throw "McBopomofo is not at $McbCommit in $Mcb`: run platforms\windows\build.ps1 first"
 }
-foreach ($file in 'data.txt', 'bigram.bin', 'chars.bin', 'sentence.bin', 'models-version.txt') {
+foreach ($file in 'bigram.bin', 'chars.bin', 'sentence.bin') {
   if (-not (Test-Path "$Trained\$file")) { throw "no $Trained\$file`: run tools/bigram-trainer/fetch-models.sh" }
 }
 New-Item -ItemType Directory -Force $Build, $Out | Out-Null
@@ -51,11 +56,12 @@ $program = & "$BigSystem\tools\New-NativeCImage.ps1" -SourceFile $sources -Path 
 if (-not $program) { throw 'projectkey.pgm was not built; see above' }
 
 # The models and dictionaries, and the licenses that go with them, as the Windows build lays them out.
-Copy-Item "$Trained\data.txt", "$Trained\bigram.bin", "$Trained\chars.bin", "$Trained\sentence.bin", "$Trained\models-version.txt" $Out
+Remove-Item "$Out\models-version.txt", "$Out\LICENSE-LGPL-2.1.txt" -ErrorAction SilentlyContinue
+Copy-Item "$Mcb\Source\Data\data.txt", "$Trained\bigram.bin", "$Trained\chars.bin", "$Trained\sentence.bin" $Out
 Copy-Item "$Mcb\Source\Data\associated-phrases-v2.txt" $Out
 Copy-Item "$Mcb\LICENSE.txt" "$Out\McBopomofo-LICENSE.txt"
 Copy-Item "$Root\core\data\emoji.txt", "$Root\core\data\EMOJI-NOTICE.txt", "$Root\core\data\TSCharacters.txt",
   "$Root\core\data\OPENCC-LICENSE.txt", "$Root\core\data\mixed-words.txt" $Out
 Copy-Item "$Root\LICENSE" "$Out\LICENSE.txt"
-Copy-Item "$Root\tools\bigram-trainer\MODELS-NOTICE.txt", "$Root\tools\bigram-trainer\LICENSE-LGPL-2.1.txt" $Out
+Copy-Item "$Root\tools\bigram-trainer\MODELS-NOTICE.txt" $Out
 Write-Host "Project Key for Big System is in $Out"

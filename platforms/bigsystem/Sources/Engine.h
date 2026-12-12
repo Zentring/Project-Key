@@ -13,14 +13,17 @@
 
 namespace ProjectKey::BigSystem {
 
-// Where the models are installed.
+// Where the models are installed: McBopomofo's dictionary with this project's context models.
 inline constexpr char kModelDirectory[] = "Apps:\\ProjectKey\\ProjectKey";
+// Where the system's downloader puts this project's full models, one folder per release (Models.h).
+inline constexpr char kDownloadedModels[] = "Apps:\\ProjectKey\\ProjectKey\\Models";
 // The name the engine gives the host.
 inline constexpr char kEngineName[] = "Project Key";
 
-// Loads the models from `directory` into `environment`, with `settings` and nothing saved per user;
-// false when data.txt cannot be read.
-bool PrepareEnvironment(Environment& environment, MemorySettings& settings, const std::string& directory);
+// Loads the newest models, downloaded under `downloaded` or installed in `installed`, into `environment`,
+// with `settings` and nothing saved per user; false when no data.txt can be read.
+bool PrepareEnvironment(Environment& environment, MemorySettings& settings, const std::string& installed,
+                        const std::string& downloaded);
 
 class Engine {
  public:
