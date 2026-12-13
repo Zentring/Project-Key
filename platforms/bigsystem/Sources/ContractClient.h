@@ -3,6 +3,7 @@
 // knows that only after it has acted, so the operations are kept until the reply is written.
 #pragma once
 
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -28,8 +29,11 @@ struct ShowIndicator {
   uint32_t mode;  // BS_IME_MODE_*
 };
 struct Beep {};
+struct DeleteBeforeCaret {
+  uint32_t characters;
+};
 
-using Operation = std::variant<InsertText, SetComposition, ShowPanel, HidePanel, ShowIndicator, Beep>;
+using Operation = std::variant<InsertText, SetComposition, ShowPanel, HidePanel, ShowIndicator, Beep, DeleteBeforeCaret>;
 
 class ContractClient final : public Client {
  public:
@@ -39,9 +43,12 @@ class ContractClient final : public Client {
   void hidePanel() override;
   void showIndicator(const std::string& label) override;
   void beep() override;
-  // The contract does not carry the text before the caret yet.
-  std::string textBeforeCaret() override { return {}; }
-  bool knowsTextBeforeCaret() const override { return false; }
+  // What the app last reported before its caret, with what this engine has done to it since. Unknown
+  // from FOCUS_IN until the app reports: apps that never do (a terminal) keep Controller's fallback.
+  std::string textBeforeCaret() override { return textBeforeCaret_.value_or(""); }
+  bool knowsTextBeforeCaret() const override { return textBeforeCaret_.has_value(); }
+  void setTextBeforeCaret(std::string text) { textBeforeCaret_ = std::move(text); }
+  void forgetTextBeforeCaret() { textBeforeCaret_.reset(); }
 
   // Writes the operations kept since the last call, and forgets them.
   void writeOperations(BsImeWriter& writer);
@@ -49,7 +56,11 @@ class ContractClient final : public Client {
   void discardOperations() { operations_.clear(); }
 
  private:
+  // Deletes the UTF-16 units a composition takes the place of, as characters the app backspaces over.
+  void deleteReplaced(uint32_t units);
+
   std::vector<Operation> operations_;
+  std::optional<std::string> textBeforeCaret_;
 };
 
 }  // namespace ProjectKey::BigSystem

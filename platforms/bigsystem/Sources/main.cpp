@@ -11,6 +11,12 @@ namespace {
 
 constexpr int kExitDeparted = 0, kExitBroken = 1;
 constexpr char kSelfTestArgument[] = "--selftest";
+constexpr char kRegisterArgument[] = "--register";
+constexpr char kUnregisterArgument[] = "--unregister";
+
+// The name Big System lists this input method under, and where its image lives.
+constexpr char kRegistrationName[] = "ProjectKey";
+constexpr char kImagePath[] = "Apps:\\ProjectKey\\ProjectKey\\projectkey.pgm";
 
 uint8_t gRequest[BS_IME_MAX_MESSAGE_BYTES];
 uint8_t gReply[BS_IME_MAX_MESSAGE_BYTES];
@@ -27,19 +33,40 @@ int Serve(ProjectKey::BigSystem::Engine& engine) {
   }
 }
 
+// Installing an input method on Big System means registering it, so the shell starts it at boot.
+int Register() {
+  const BsStatus status = BsRegisterInputMethod(kRegistrationName, sizeof kRegistrationName - 1, kImagePath,
+                                                sizeof kImagePath - 1);
+  std::printf("Project Key: register %s -> %d\n", kImagePath, static_cast<int>(status));
+  return BS_FAILED(status) ? kExitBroken : kExitDeparted;
+}
+
+int Unregister() {
+  const BsStatus status = BsUnregisterInputMethod(kRegistrationName, sizeof kRegistrationName - 1);
+  std::printf("Project Key: unregister -> %d\n", static_cast<int>(status));
+  return BS_FAILED(status) ? kExitBroken : kExitDeparted;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], kSelfTestArgument) == 0) return ProjectKey::BigSystem::SelfTest();
+  if (argc > 1 && std::strcmp(argv[1], kRegisterArgument) == 0) return Register();
+  if (argc > 1 && std::strcmp(argv[1], kUnregisterArgument) == 0) return Unregister();
 
+  using namespace ProjectKey::BigSystem;
   ProjectKey::Environment environment;
-  ProjectKey::BigSystem::MemorySettings settings;
-  if (!ProjectKey::BigSystem::PrepareEnvironment(environment, settings, ProjectKey::BigSystem::kModelDirectory,
-                                                 ProjectKey::BigSystem::kDownloadedModels)) {
-    std::fprintf(stderr, "Project Key: cannot load the models in %s\n", ProjectKey::BigSystem::kModelDirectory);
+  StoredSettings settings;
+  ModelSources models(kModelDirectory, kDownloadedModels, kDownloadedJapanese);
+  if (!PrepareEnvironment(environment, settings, models, kUserDataDirectory)) {
+    std::fprintf(stderr, "Project Key: cannot load the models in %s\n", kModelDirectory);
     return kExitBroken;
   }
-  ProjectKey::BigSystem::Engine engine(environment);
+  Engine engine(environment);
+  engine.onFocusIn([&] {
+    settings.forget();
+    models.useNewer(environment);
+  });
   engine.warmUp();
   return Serve(engine);
 }

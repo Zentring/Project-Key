@@ -66,13 +66,43 @@ struct OperationWriter {
     BsShowImeIndicator(&writer, operation.label.data(), Length(operation.label), operation.mode);
   }
   void operator()(const Beep&) const { BsBeepIme(&writer); }
+  void operator()(const DeleteBeforeCaret& operation) const { BsDeleteImeTextBeforeCaret(&writer, operation.characters); }
 };
+
+// How many characters the last `units` UTF-16 code units of `text` are, and where they start.
+std::pair<uint32_t, size_t> TailCharacters(const std::string& text, uint32_t units) {
+  size_t start = text.size();
+  uint32_t counted = 0, characters = 0;
+  while (start > 0 && counted < units) {
+    --start;
+    while (start > 0 && (static_cast<unsigned char>(text[start]) & kContinuationMask) == kContinuation) --start;
+    counted += static_cast<unsigned char>(text[start]) >= kFourByteLead ? 2 : 1;
+    ++characters;
+  }
+  return {characters, start};
+}
 
 }  // namespace
 
-void ContractClient::insertText(const std::string& text) { operations_.emplace_back(InsertText{text}); }
+void ContractClient::insertText(const std::string& text) {
+  operations_.emplace_back(InsertText{text});
+  // The app reports the new text once it has it; until then, the Controller may already ask.
+  if (textBeforeCaret_) *textBeforeCaret_ += text;
+}
+
+void ContractClient::deleteReplaced(uint32_t units) {
+  // Without the app's text, the units are counted as characters: what is replaced is English it typed.
+  uint32_t characters = units;
+  if (textBeforeCaret_) {
+    auto [counted, start] = TailCharacters(*textBeforeCaret_, units);
+    characters = counted;
+    textBeforeCaret_->erase(start);
+  }
+  operations_.emplace_back(DeleteBeforeCaret{characters});
+}
 
 void ContractClient::setComposition(const Composition& composition) {
+  if (composition.replaceBefore > 0) deleteReplaced(composition.replaceBefore);
   const std::string& text = composition.text;
   const uint32_t activeStart = Utf8OffsetOf(text, composition.activeStart);
   const uint32_t activeEnd = Utf8OffsetOf(text, composition.activeStart + composition.activeLength);

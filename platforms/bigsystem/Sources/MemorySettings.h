@@ -1,5 +1,5 @@
-// Settings kept for as long as the engine runs. Big System's settings store has no C interface yet,
-// so every start begins from the defaults (Settings::DefaultValue).
+// Settings kept for as long as the engine runs, every start beginning from the defaults
+// (Settings::DefaultValue): the self-test's, so it types the same on every machine.
 #pragma once
 
 #include <map>
