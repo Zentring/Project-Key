@@ -37,7 +37,13 @@ FOUNDATION_EXPORT NSString *const PKReturnActionKey;       // Return with a comp
 FOUNDATION_EXPORT NSString *const PKGridColumnsKey;        // candidates per row: 0 to 3 for 6 to 9
 FOUNDATION_EXPORT NSString *const PKInputWindowKey;        // the sentence shows only in the candidate window, the app a placeholder
 FOUNDATION_EXPORT NSString *const PKRowWidthKey;           // the row shown folded: 0 packs its candidates, 1 keeps the grid's width
+FOUNDATION_EXPORT NSString *const PKTypingStatsKey;
+FOUNDATION_EXPORT NSString *const PKSwitchLifeKey;
 FOUNDATION_EXPORT NSString *const PKTypingCandidatesKey;
+FOUNDATION_EXPORT NSString *const PKDigitPicksKey;
+FOUNDATION_EXPORT NSString *const PKJucheKey;
+FOUNDATION_EXPORT NSString *const PKEnglishPhraseFirstKey;
+FOUNDATION_EXPORT NSString *const PKCompositionLimitKey;
 FOUNDATION_EXPORT NSString *const PKBoBanKey;
 FOUNDATION_EXPORT NSString *const PKVerticalKey;           // 候選字排列: 0 橫式, 1 直式, a candidate per line
 FOUNDATION_EXPORT NSString *const PKKeyboardLayoutKey;    // 0 大千, 1 倚天, 2 許氏, 3 倚天 26 鍵, 4 IBM, 5 to 23 the romanizations
@@ -84,6 +90,7 @@ FOUNDATION_EXPORT NSUserDefaults *PKDefaults(void);
 FOUNDATION_EXPORT NSBundle *_Nullable PKInputMethodBundle(void);
 // ~/Library/Application Support/ProjectKey: personal.txt, phrases.txt and the downloaded models.
 FOUNDATION_EXPORT NSURL *PKSupportDirectory(void);
+FOUNDATION_EXPORT NSData * _Nullable PKTypingReport(NSInteger shape, NSInteger legends);
 
 // Opens the settings window, as the input menu's 設定… does (InputController.mm), or at the
 // settings app's launch (SettingsApp/main.mm).

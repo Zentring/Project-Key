@@ -1,0 +1,520 @@
+# Zhuyin (大千) typed as Taiwan mixes English in, for ControllerTest (#40): the keys, with Shift for a
+# capital and | where typing goes on in Zhuyin after the pick; the word offered; what is sent. A word
+# with no Latin letter or digit is the Zhuyin the keys spell, which an English offer must not displace.
+ji3m/4github	GitHub	我用GitHub
+rup wu0 g;4github|d045j0 04	GitHub	今天上GitHub看專案
+github|cp3cl3m/4	GitHub	GitHub很好用
+ej/ n m/4gitlab|ej03xu35j0 04	GitLab	公司用GitLab管理專案
+ji3a93xk7iphone	iPhone	我買了iPhone
+5k4w96iphone|cp3cl3m/4	iPhone	這台iPhone很好用
+iphone|w94ejo4xk7	iPhone	iPhone太貴了
+vu;3cj04yjo4vup ipad	iPad	想換最新iPad
+ao3wu0 m/4macbook|g;410 	MacBook	每天用MacBook上班
+macbook|2u04t6cp3fu;6	MacBook	MacBook電池很強
+ji3vu3cj0 d04youtube	YouTube	我喜歡看YouTube
+j03g;4d04youtube|vm,6d9 z8 	YouTube	晚上看YouTube學開發
+youtube|u/3qu04cp32ji 	YouTube	YouTube影片很多
+ru42k6tj06line|eo3ji3	LINE	記得傳LINE給我
+283d9 line|d04vmp4vu6	LINE	打開LINE看訊息
+line|wj6b062;42ul4	LINE	LINE突然當掉
+2. jp4chatgpt	ChatGPT	都問ChatGPT
+m/4chatgpt|5/3xu3y xul4	ChatGPT	用ChatGPT整理資料
+chatgpt|cjo6zj4cp3dj94	ChatGPT	ChatGPT回復很快
+e/ vup 2l4yjo4vup macos	macOS	更新到最新macOS
+g.3ru g/ ru6ios	iOS	手機升級iOS
+qu/6103ql3ipados	iPadOS	平板跑iPadOS
+5k4w965j; windows	Windows	這台裝Windows
+5j3ru ql3linux	Linux	主機跑Linux
+linux|zo t;6jp32u/4	Linux	Linux非常穩定
+ji3m/4android|g.3ru 	Android	我用Android手機
+yjo4rup4y94vm,6python	Python	最近在學Python
+m/4python|vu,3zp vu 	Python	用Python寫分析
+python|cp3cl3vm,6	Python	Python很好學
+5j0 04e93m/4typescript	TypeScript	專案改用TypeScript
+fu062j0 vu,3javascript	JavaScript	前端寫JavaScript
+c.42j0 vu;3vm,6rust	Rust	後端想學Rust
+ji3ap7m/4golang|vu,3zj6j4	Go	我們用Go寫服務
+g.3ru vu,3swift	Swift	手機寫Swift
+xu/4j94vm,6kotlin	Kotlin	另外學Kotlin
+j;3u,4m/4react|d9 z8 	React	網頁用React開發
+5k4ek7m/4vue|1u3rul3dj94	Vue	這個用Vue比較快
+vup 103e93m/4svelte	Svelte	新版改用Svelte
+m/4nextjs|vu,3j;3504	Next.js	用Next.js寫網站
+c.42j0 ql3nodejs	Node.js	後端跑Node.js
+vu6ej04m/4vscode|vu,35j0 04	VS Code	習慣用VS Code寫專案
+vscode|ej/ s/6cp32ji 	VS Code	VS Code功能很多
+hk4g4m/4docker|cp3z; 1u04	Docker	測試用Docker很方便
+docker|cj06ru/4cp3jp3	Docker	Docker環境很穩
+y xul4dj4m/4postgresql	PostgreSQL	資料庫用PostgreSQL
+5k4ek75j0 04m/4mysql	MySQL	這個專案用MySQL
+1p3ru m/4sqlite|hjp6y xul4	SQLite	本機用SQLite存資料
+dj94fm3m/4redis	Redis	快取用Redis
+fu062j0 g;4cloudflare	Cloudflare	前端上Cloudflare
+j;3504z;4vercel	Vercel	網站放Vercel
+c.42j0 ru, supabase	Supabase	後端接Supabase
+wj/ 5 m/4firebase	Firebase	通知用Firebase
+dj84qu/6w96m/4flutter	Flutter	跨平台用Flutter
+1u0 u4m/4cmake	CMake	編譯用CMake
+1u0 u4m/4ninja|cp3dj94	Ninja	編譯用Ninja很快
+5ji g;4vu/6ql3ubuntu	Ubuntu	桌上型跑Ubuntu
+5j3ru 5j; debian	Debian	主機裝Debian
+yjo4rup42. y94jp4claude	Claude	最近都在問Claude
+rup wu0 g4m/4gemini	Gemini	今天試用Gemini
+hk4g4yjo4vup openai|ai6vu/6	OpenAI	測試最新OpenAI模型
+1p3ru ql3ollama	Ollama	本機跑Ollama
+d9 m06ai6vu/6deepseek	DeepSeek	開源模型DeepSeek
+1u3ru42. m/4notion	Notion	筆記都用Notion
+gk4ru4wj6z;4figma	Figma	設計圖放Figma
+5 g4dj4m/4obsidian	Obsidian	知識庫用Obsidian
+xul6wu0 2. y94discord	Discord	聊天都在Discord
+wj/ 5 ru, telegram	Telegram	通知接Telegram
+283d9 instagram|d045l4qu04	Instagram	打開Instagram看照片
+283d9 facebook|d04vul vu6	Facebook	打開Facebook看消息
+yjo4rup4t;6d04threads	Threads	最近常看Threads
+wu/ ek 2. m/4spotify	Spotify	聽歌都用Spotify
+5. ai4d04netflix|5jo rm4	Netflix	週末看Netflix追劇
+wk4ru84a93steam|u.6vu4	Steam	特價買Steam遊戲
+j03g;4283d9 switch	Switch	晚上打開Switch
+284ru8 d04tsmc|vup jp6	TSMC	大家看TSMC新聞
+1u32u04a93asus	ASUS	筆電買ASUS
+5k4w96a93acer|2u04sl3	Acer	這台買Acer電腦
+vu03d83a93nvidia	NVIDIA	顯卡買NVIDIA
+g;410 e93m/4youbike	YouBike	上班改用YouBike
+youbike|cp3z; 1u04	YouBike	YouBike很方便
+rup wu0 2u03ubereats	Uber Eats	今天點Uber Eats
+j03h0 2u03foodpanda	foodpanda	晚餐點foodpanda
+ru,65;4gj8 linepay	LINE Pay	結帳刷LINE Pay
+56ru, m/4applepay|zj4dj03	Apple Pay	直接用Apple Pay付款
+j;3e.4y94pchome|a93	PChome	網購在PChome買
+t;6y94shopee|a932j/ vu 	Shopee	常在Shopee買東西
+284vm,6g/ d04dcard	Dcard	大學生看Dcard
+d9 cjo4m/4cursor|d045j0 04	Cursor	開會用Cursor看專案
+xu061j6g;4wifi	Wi-Fi	連不上Wi-Fi
+-3ru xu06bluetooth	Bluetooth	耳機連Bluetooth
+294g;4airpods|wu/ ek 	AirPods	戴上AirPods聽歌
+5k4w96a93thinkpad|1u32u04	ThinkPad	這台買ThinkPad筆電
+gj tj t/6json|ek6g4	JSON	輸出成JSON格式
+gk42u/4vu,3y94yaml	YAML	設定寫在YAML
+283d9 5k4zp4pdf	PDF	打開這份PDF
+5j03t/6csv|2;304	CSV	轉成CSV檔案
+wj6qu04hjp6t/6png	PNG	圖片存成PNG
+wj6qu04m/4svg	SVG	圖片用SVG
+z8 nj/4http|fu/3fu.6	HTTP	發送HTTP請求
+fm06504d9 https	HTTPS	全站開HTTPS
+tj04ru, oauth|2/ bj4	OAuth	串接OAuth登入
+1p3ru ql3llm	LLM	本機跑LLM
+hk4g4rag|vul4eji3	RAG	測試RAG效果
+ej/ rm4ru, mcp	MCP	工具接MCP
+g/ ru6gpu	GPU	升級GPU
+5k4ek7cpu|cp3dj94	CPU	這個CPU很快
+ru8 5j; ram	RAM	加裝RAM
+cj042ul4ssd	SSD	換掉SSD
+t8 g;4usb	USB	插上USB
+t8 g;4hdmi	HDMI	插上HDMI
+e93m/4typec|tj/ 2u04	Type-C	改用Type-C充電
+wj062jo4m/4devops	DevOps	團隊用DevOps
+283d9 cli|hl yji4	CLI	打開CLI操作
+5k4ek7sdk|cp3cl3m/4	SDK	這個SDK很好用
+react|cp3cl3vu,3	React	React很好寫
+swift|m3z83ru03ru,6	Swift	Swift語法簡潔
+kotlin|cp3gjp4g.3	Kotlin	Kotlin很順手
+redis|nj42j4cp3dj94	Redis	Redis速度很快
+figma|cp3cl3m/4	Figma	Figma很好用
+notion|5/3xu31u3ru4	Notion	Notion整理筆記
+claude|vu,32k6cp3cl3	Claude	Claude寫得很好
+gemini|nj42j4cp3dj94	Gemini	Gemini速度很快
+pdf|2831j4d9 	PDF	PDF打不開
+cpu|jp 2j4cp3el 	CPU	CPU溫度很高
+gpu|vul4s/6cp3fu;6	GPU	GPU效能很強
+ram|1j6e.4m/4	RAM	RAM不夠用
+ssd|nj42j4cp3dj94	SSD	SSD速度很快
+usb|2j61j62l4	USB	USB讀不到
+json|ek6g4hji4j4	JSON	JSON格式錯誤
+yaml|nji q96hji4xk7	YAML	YAML縮排錯了
+http|xu06vu04g 194	HTTP	HTTP連線失敗
+html|q96103ql32ul4	HTML	HTML排版跑掉
+css|u;4g4hji4xk7	CSS	CSS樣式錯了
+cli|hl yji4cp3dj94	CLI	CLI操作很快
+sdk|1031p3cp3vup 	SDK	SDK版本很新
+llm|ql3y941p32u4	LLM	LLM跑在本地
+5j3ru 5j; fcitx5	Fcitx5	主機裝Fcitx5
+h0 ru8 g0v|cji62j/4	g0v	參加g0v活動
+5 m06arm64|ru84e.4	ARM64	支援ARM64架構
+x86	剌	剌
+woff2	WOFF2	WOFF2
+vu,3u z/ email|eo3ji3	email	寫一封email給我
+g. 2l4su32k7email	email	收到你的email
+email|c96ao6cjo6	email	email還沒回
+vu84j3u.3meeting	meeting	下午有meeting
+au/6wu0 yl3g;4u.3meeting|ul d9 	meeting	明天早上有meeting要開
+meeting|u06c.4xk7	meeting	meeting延後了
+5k4ek75j0 042k7deadline|dj942l4xk7	deadline	這個專案的deadline快到了
+e03y94deadline|fu06j06t/6	deadline	趕在deadline前完成
+deadline|ru.4y94au/6wu0 	deadline	deadline就在明天
+5k4u;4ok	ok	這樣ok
+ao6jp4wu6ok|2k7	ok	沒問題ok的
+ok|ao6jp4wu6	ok	ok沒問題
+z8 vu04u ek7bug	bug	發現一個bug
+5k4ek7bug|cp3s06vu. 	bug	這個bug很難修
+bug|u3ru/ vu. xk7	bug	bug已經修了
+vu0 fm4google|t86u vu84	google	先去google查一下
+56ru, google|yjo4dj94	google	直接google最快
+google|t861j62l4	google	google查不到
+vu84y935k4ek7app	app	下載這個app
+5k4ek7app|cp3cl3m/4	app	這個app很好用
+vu84j3ul ql3demo	demo	下午要跑demo
+5jp31o4cl3demo|cj84au04	demo	準備好demo畫面
+demo|cp3gjp4xu4	demo	demo很順利
+1; a;6d045k42j04code	code	幫忙看這段code
+5k4zp4code|cp3e0 ru/4	code	這份code很乾淨
+code|vu,32k6cp3e0 ru/4	code	code寫得很乾淨
+tj/6d9 5k4w96server	server	重開這台server
+xu061j6g;4server	server	連不上server
+server|wj6b06ej84xk7	server	server突然掛了
+vu0 ql3login|hk4g4	login	先跑login測試
+5jp31o4deploy|j06t/6	deploy	準備deploy完成
+deploy|u3ru/ j06t/6	deploy	deploy已經完成
+fu/31; ji3review|u vu84	review	請幫我review一下
+review|wj/ eji4xk7	review	review通過了
+fm,4bp4c.456ru, merge	merge	確認後直接merge
+merge|j06t/6xk7	merge	merge完成了
+fu, u ek7branch	branch	切一個branch
+vu0 d9 u ek7issue|ru4xj4	issue	先開一個issue紀錄
+ru04xu4u 5; ticket	ticket	建立一張ticket
+rup wu0 fm4ck coffee	coffee	今天去喝coffee
+5j/ j3u fu3t lunch	lunch	中午一起吃lunch
+j03g;4u.3party	party	晚上有party
+5k4ru04g4jp4boss	boss	這件事問boss
+ji3ap75k4ek7team|cp3fu;6	team	我們這個team很強
+team|vul4xm4cp3el 	team	team效率很高
+yjo4rup4work|cp3a;6	work	最近work很忙
+work|dj94j06t/6xk7	work	work快完成了
+vu0 ql3u h4test	test	先跑一次test
+test|fm061j4wj/ eji4	test	test全部通過
+5/3xu35k4qu data	data	整理這批data
+data|u3ru/ 1o4zp4	data	data已經備份
+283d9 5k4ek7file	file	打開這個file
+file|2831j4d9 	file	file打不開
+tj06u vu84link|eo3ji3	link	傳一下link給我
+link|g vul4xk7	link	link失效了
+ru03t865k4ek7user|fm06vu04	user	檢查這個user權限
+tj/6vup 5/3xu3page	page	重新整理page
+page|y94bj4cp3a04	page	page載入很慢
+z8 u qu0 post	post	發一篇post
+post|u3ru/ z8 xk7	post	post已經發了
+gjp41u04share|eo3284ru8 	share	順便share給大家
+j03g;4d9 live	live	晚上開live
+vu,3ru4gj4blog	blog	寫技術blog
+ep 284ru8 gji hello	hello	跟大家說hello
+hello|su3cl3	hello	hello你好
+1j4cl3u4n sorry	sorry	不好意思sorry
+zo t;6e03vu,4thanks	thanks	非常感謝thanks
+a86z06u vu84please	please	麻煩一下please
+5k4ek7project|cp35j/4ul4	project	這個project很重要
+5jp31o4z8 yjo4vup release	release	準備發最新release
+fm,4bp4aj4fu06version	version	確認目前version
+vup y/ u ek7feature	feature	新增一個feature
+wjo u ek7commit	commit	推一個commit
+vu,3u ek7vul3script	script	寫一個小script
+ru03t86u vu84module	module	檢查一下module
+283d9 slack|d04vmp4vu6	slack	打開slack看訊息
+slack|ai4g. 2l4wj/ 5 	slack	slack沒收到通知
+d9 cjo4m/4zoom|xu06vu04	zoom	開會用zoom連線
+zoom|cj84au04cp3gjp4	zoom	zoom畫面很順
+vu0 xul6u vu84chat	chat	先聊一下chat
+chat|ru4xj41j6ru04xk7	chat	chat紀錄不見了
+fm,4bp45k4ek7plan	plan	確認這個plan
+plan|u3ru/ e93xk7	plan	plan已經改了
+vu,3u vu84note	note	寫一下note
+note|vu,3y945k4xu3	note	note寫在這裡
+0 5j; 5k4ek7plugin	plugin	安裝這個plugin
+e/ vup vu03d83driver	driver	更新顯卡driver
+hk4g4u vu84mobile|cj84au04	mobile	測試一下mobile畫面
+5k4w96camera|1j6hji4	camera	這台camera不錯
+2u04sl32k7screen|cp3284	screen	電腦的screen很大
+d04u6vu84aj4fu06status	status	看一下目前status
+5/3ek7system|2. cp3jp3	system	整個system都很穩
+5k4ek7bp4j4cp3urgent	urgent	這個任務很urgent
+ej42u/4vu,3weekly|1l4el4	weekly	固定寫weekly報告
+ru42k6vu0 ql3backup	backup	記得先跑backup
+vu4wj/3vm ul4update	update	系統需要update
+2;3045/4y94upload	upload	檔案正在upload
+1j4vul3vup 2u032l4cancel	cancel	不小心點到cancel
+cancel|04su.3y94s83	cancel	cancel按鈕在哪
+1j3tj/ u vu, detail	detail	補充一些detail
+detail|vu,32k6cp3fu/ tj3	detail	detail寫得很清楚
+ru03t86gj tj format	format	檢查輸出format
+format|1j62jo4	format	format不對
+5/3xu35k4ek7folder	folder	整理這個folder
+folder|xu3au04dj/ 2k7	folder	folder裡面空的
+5k4w96laptop|cp3dj94	laptop	這台laptop很快
+laptop|ao62u04xk7	laptop	laptop沒電了
+vu,3j065k4zp4report	report	寫完這份report
+report|ru4tj fm4xk7	report	report寄出去了
+wl3xjp4au/6su06budget	budget	討論明年budget
+budget|1j6e.4	budget	budget不夠
+rup wu0 rup4office|g;410 	office	今天進office上班
+office|x/3fu4cp3fu;6	office	office冷氣很強
+q96u vu84schedule	schedule	排一下schedule
+cjo61l4eo3manager	manager	回報給manager
+w8 g4ji32k7partner	partner	他是我的partner
+e; x962k7intern|cp3bp45p 	intern	剛來的intern很認真
+e/ vup u vu84resume	resume	更新一下resume
+w06u vu84salary	salary	談一下salary
+su062u3z8 bonus	bonus	年底發bonus
+zp vu w96j0 market	market	分析台灣market
+5k4zp4ej/ yji4dk3remote	remote	這份工作可remote
+ej/ n h93hybrid|g;410 	hybrid	公司採hybrid上班
+0 q96u vu84holiday	holiday	安排一下holiday
+fu62945k4ek7weekend	weekend	期待這個weekend
+gk4ru4ul 1l3t6simple	simple	設計要保持simple
+gk4t/6public|5j0 04	public	設成public專案
+1l3ej03cl3secret	secret	保管好secret
+5k4ek71031p3cp3stable	stable	這個版本很stable
+aj4fu0653s/6manual|hl yji4	manual	目前只能manual操作
+5 m06custom|gk42u/4	custom	支援custom設定
+fm,4bp4c.42u03submit	submit	確認後點submit
+1; a;6verify|ru,6eji3	verify	幫忙verify結果
+d04u6vu845k4ek7design	design	看一下這個design
+ejo cj84vu84ek7sprint	sprint	規劃下個sprint
+5jo yj/ ej0 ru04metric	metric	追蹤關鍵metric
+wul65/35k4ek7button|jo454	button	調整這個button位置
+wul4tj u ek7dialog	dialog	跳出一個dialog
+u,4au04j6z83scroll	scroll	頁面無法scroll
+ru8 bj4n. vmp6filter	filter	加入搜尋filter
+cj84au04tj/6vup render	render	畫面重新render
+wul65/3j;3u,4layout	layout	調整網頁layout
+5j4u4u vu84memory|m/4xu;4	memory	注意一下memory用量
+ru8 2845k4ek7buffer	buffer	加大這個buffer
+ru03t86j;3xj4router	router	檢查網路router
+rup wu0 fu;32l4coupon	coupon	今天搶到coupon
+gp fu/3u vu84refund	refund	申請一下refund
+ru8 bj4au03zo4member	member	加入免費member
+5k4ru8 hotel|cp3e0 ru/4	hotel	這家hotel很乾淨
+vu8410 fm4xu04workout	workout	下班去練workout
+5. ai4fm4t brunch	brunch	週末去吃brunch
+t 1l3x962u03dessert	dessert	吃飽來點dessert
+5k4fu6g6cp3normal	normal	這其實很normal
+1j6ul456ru, ignore	ignore	不要直接ignore
+vu0 hk4g4c.4delete	delete	先測試後delete
+5j03t/6export	export	轉成export
+56ru, 2u03search	search	直接點search
+cp56|cp3el 	CP值	CP值很高
+5k4ek7cp56|tl el 	CP值	這個CP值超高
+a93fu3x96cp56	CP值	買起來CP值
+dl3g42k7pr56|cp3el 	PR值	考試的PR值很高
+a93u ru04tvm4	T恤	買一件T恤
+tvm4|cp3gj zj6	T恤	T恤很舒服
+ji3fm4kgj 	K書	我去K書
+5. ai4fm4kgj |5jp31o4dl3g4	K書	週末去K書準備考試
+vu8410 fm4kek 	K歌	下班去K歌
+wu, u ek7ok1/ 	OK繃	貼一個OK繃
+nl3u vu84qra83	QR碼	掃一下QR碼
+qra83|nl31j62l4	QR碼	QR碼掃不到
+cj04u 5; simd83	SIM卡	換一張SIM卡
+t8 g;4sdd83	SD卡	插上SD卡
+vmp4xu045k4ek7aiai6vu/6	AI模型	訓練這個AI模型
+aiai6vu/6|ql3cp3dj94	AI模型	AI模型跑很快
+wjo ru04cl3m/4aiej/ rm4	AI工具	推薦好用AI工具
+hk4g4yjo4vup gptai6vu/6	GPT模型	測試最新GPT模型
+z8 u qu0 pojp6	PO文	發一篇PO文
+5jo yj/ ji32k7ig5;4cl4	IG帳號	追蹤我的IG帳號
+2u/4m,45k4ek7ytqup62l4	YT頻道	訂閱這個YT頻道
+tj065k4zp4pdf2;3|eo3ji3	PDF檔	傳這份PDF檔給我
+wl3xjp4u vu84uigk4ru4	UI設計	討論一下UI設計
+u06ru.4uxgk4ru4	UX設計	研究UX設計
+tj04ru, 5k4ek7apiru,4au04	API介面	串接這個API介面
+g0 2ul4s84vu, ngqu042j04	NG片段	刪掉那些NG片段
+283d9 uv2/ 	UV燈	打開UV燈
+1j6ul4xj04afu06	A錢	不要亂A錢
+u3ru/ ql3xk7nh4	N次	已經跑了N次
+284vm,6vm,6eji4cm3u06	C語言	大學學過C語言
+t;3au04j06fm06hold5j4	hold住	場面完全hold住
+ji35p 2k7get1j62l4	get不到	我真的get不到
+ru8 bj45k4ek7linefmp6yj3	LINE群組	加入這個LINE群組
+d9 z8 5k4ek7appt/6g4	App程式	開發這個App程式
+fu/3jp4u vu84wifiau4a83	Wi-Fi密碼	請問一下Wi-Fi密碼
+a93u wul6usbvu04	USB線	買一條USB線
+j;3xj4g;4dl3iqhk4u04	IQ測驗	網路上考IQ測驗
+g/ ru6t/6vipcjo4m06	VIP會員	升級成VIP會員
+5l45k7diyrul4vm,6|vm,6	DIY教學	照著DIY教學學
+z8 u z/ fyiwj/ 5 	FYI通知	發一封FYI通知
+rm4h0 h93aa54	AA制	聚餐採AA制
+wj062jo4ql3abhk4g4	AB測試	團隊跑AB測試
+g4m/4aicjo4wj6	AI繪圖	試用AI繪圖
+5k4g4aig/ t/6|2k7	AI生成	這是AI生成的
+cl3m/42k7ai5j4g.3	AI助手	好用的AI助手
+u06ru.4aiu/4m/4	AI應用	研究AI應用
+w.6y aivup qu04	AI晶片	投資AI晶片
+5k4ru8 ej/ n u.3ainj04xu4	AI算力	這家公司有AI算力
+0 5j; appbj03wu3	App軟體	安裝App軟體
+283d9 appg; 2u04	App商店	打開App商店
+j06t/6appvu84y93	App下載	完成App下載
+a93xk7aru03ru/4	AR眼鏡	買了AR眼鏡
+5. ai4fm4vrwu3u04	VR體驗	週末去VR體驗
+fm4x.6vu84atm5j035;4	ATM轉帳	去樓下ATM轉帳
+gjp41u04fm4atmwu6dj03	ATM提款	順便去ATM提款
+tj ap6h8 bbgj; 	BB霜	出門擦BB霜
+wu3ru03xu;6bmi53gj4	BMI指數	體檢量BMI指數
+yjo4c.4283boss504	BOSS戰	最後打BOSS戰
+rup wu0 ql3bugvu. zj4	bug修復	今天跑bug修復
+q9 5l4fu;3cjo4	C位	拍照搶C位
+5;4cl41o4ban2ul4	ban掉	帳號被ban掉
+5k4ej0 vu0 pass2ul4	pass掉	這關先pass掉
+z8 jp6ru42k6tag2l4|ji3	tag到	發文記得tag到我
+au04wul6d.3e03qw06	Q彈	麵條口感Q彈
+e93t/6dk394q103	Q版	改成可愛Q版
+5k4vu845/3ek7ggxk7	GG了	這下整個GG了
+u3ru/ j06fm06outxk7	out了	已經完全out了
+5k4t;3ji3carryfm06t;3	carry全場	這場我carry全場
+ru0 dj/4u vu84cpujp 2j4	CPU溫度	監控一下CPU溫度
+vmp4xu04dl4gpuru8 nj4	GPU加速	訓練靠GPU加速
+a93u 5; gpuvu03d83	GPU顯卡	買一張GPU顯卡
+2u04sl3cj04ssdu/42u,6	SSD硬碟	電腦換SSD硬碟
+wul65/3u vu84cssu;3g4	CSS樣式	調整一下CSS樣式
+vu. e935k4ek7htmlu,4au04	HTML頁面	修改這個HTML頁面
+zj4vu6u vu84jsm3z83	JS語法	複習一下JS語法
+u m04q96ctru03t86	CT檢查	醫院排CT檢查
+q96u vu84dnaru03hk4	DNA檢測	排一下DNA檢測
+ru03t86ji32k7emailvup4vu; 	Email信箱	檢查我的Email信箱
+cj04t/6esimd83	eSIM卡	換成eSIM卡
+2u/4fu6a93etfru rup 	ETF基金	定期買ETF基金
+5jo yj/ 5k4ek7fbzp35j0 	FB粉專	追蹤這個FB粉專
+vu3cj0 d04fpsu.6vu4	FPS遊戲	喜歡看FPS遊戲
+j03g;4d04rpgu.6vu4	RPG遊戲	晚上看RPG遊戲
+tj06u 5; gif2j/4wj6	GIF動圖	傳一張GIF動圖
+wj062jo4m/4git103dj/4	Git版控	團隊用Git版控
+d9 tk d9 gps2l3c;6	GPS導航	開車開GPS導航
+fm06t;3fu4zp highz0 	high翻	全場氣氛high翻
+au04g45l3hrbp6y 	HR人資	面試找HR人資
+w96j0 fu;6vu;4icgk4ru4	IC設計	台灣強項IC設計
+rup4ap6gj8 idd83	ID卡	進門刷ID卡
+ao3wu0 d04igvu042j/4	IG限動	每天看IG限動
+xo3ru cp32ji igzp3n 	IG粉絲	累積很多IG粉絲
+t86vmp65k4ek7ipjo453	IP位址	查詢這個IP位址
+1l4vu. 5l3it1j4ap6	IT部門	報修找IT部門
+5j03t/6jsonek6g4	JSON格式	轉成JSON格式
+ao3wu0 d04q06kvu04	K線	每天看盤K線
+rup su065jo kpi531ul 	KPI指標	今年追KPI指標
+q96cl3rup su06okraj41ul 	OKR目標	排好今年OKR目標
+5. ai4fm4ktv1l vu; 	KTV包廂	週末去KTV包廂
+a93u wl4linewu, wj6	LINE貼圖	買一套LINE貼圖
+1p3ru ql3llmai6vu/6	LLM模型	本機跑LLM模型
+fu/3bp6vu,3logogk4ru4	Logo設計	請人寫Logo設計
+ej/ n qo4mac1u32u04	Mac筆電	公司配Mac筆電
+fm,4bp4mitg.4fm06	MIT授權	確認MIT授權
+rup4504gj8 nfce03u/4	NFC感應	進站刷NFC感應
+g. 2l4ru03vmp4otpu045/4a83	OTP驗證碼	收到簡訊OTP驗證碼
+284ru8 2. cp394pwj6	P圖	大家都很愛P圖
+5k4u.6vu4u.3pc103	PC版	這遊戲有PC版
+5 m06pddj94tj/ 	PD快充	支援PD快充
+283d9 5k4zp4word2;3	Word檔	打開這份Word檔
+5/3xu35k4zp4excel1ul3ek6	Excel表格	整理這份Excel表格
+au/6wu0 1l4el4pptru031l4	PPT簡報	明天報告PPT簡報
+hk4xu;6gjo356ph56	pH值	測量水質pH值
+d045k4t;3pkn94	PK賽	看這場PK賽
+ep 5k4jo4pmru/ xu3|wl3xjp4	PM經理	跟這位PM經理討論
+2/35k4ek7prck61u/4	PR合併	等這個PR合併
+cp32ji pttvu; aup6|wl3xjp4	PTT鄉民	很多PTT鄉民討論
+nj/4fm4eo3qahk4g4	QA測試	送去給QA測試
+jp4wu65l3rdej/ t/6g 	RD工程師	問題找RD工程師
+j;3504ql3seou. cj84	SEO優化	網站跑SEO優化
+vu04y942; sohoyj6	SOHO族	現在當SOHO族
+u fu,45l4sopxu.6t/6	SOP流程	一切照SOP流程
+vu,3u 2j04sqlm3z83	SQL語法	寫一段SQL語法
+ru04xu4sshxu06vu04	SSH連線	建立SSH連線
+ej/ n m/4sso2/ bj4	SSO登入	公司用SSO登入
+z8 u ek7httpfu/3fu.6	HTTP請求	發一個HTTP請求
+zj4545k4ek7urlj;353	URL網址	複製這個URL網址
+t8 g;4ji32k7typecvu04	Type-C線	插上我的Type-C線
+rup wu0 fm4kgj 	K書	今天去K書
+rup wu0 a93tvm4	T恤	今天買T恤
+rup wu0 cp56|cp3el 	CP值	今天CP值很高
+283d9 wifiau4a83	Wi-Fi密碼	打開Wi-Fi密碼
+rup wu0 hold5j4	hold住	今天hold住
+d04xm3u.6vlogu/3qu04	Vlog影片	看旅遊Vlog影片
+tj eji6xu06vpnxu06vu04	VPN連線	出國連VPN連線
+w8 5j0 ej/ webd9 z8 	Web開發	他專攻Web開發
+2u04sl35j; windowsvu4wj/3	Windows系統	電腦裝Windows系統
+5j3ru m/4linuxvu4wj/3	Linux系統	主機用Linux系統
+zp vu;35k4ek7youtubeu/3qu04	YouTube影片	分享這個YouTube影片
+a93cp32ji 3ct03qup3	3C產品	買很多3C產品
+u3fu06m/44gj;3xj4	4G網路	以前用4G網路
+vu04y94m/45gj;3xj4	5G網路	現在用5G網路
+5k4xu32k75gvmp4cl4|cp3fu;6	5G訊號	這裡的5G訊號很強
+ej/ n ql3b2bai6g4	B2B模式	公司跑B2B模式
+d045j031i4f1n94tk 	F1賽車	看轉播F1賽車
+Hello|su3cl3	Hello	Hello你好
+Github|cp3cl3m/4	GitHub	GitHub很好用
+Meeting|d9 g3xk7	Meeting	Meeting開始了
+Deadline|dj942l4xk7	Deadline	Deadline快到了
+Email|u3ru/ ru4tj 	Email	Email已經寄出
+Python|cp3z; 1u04	Python	Python很方便
+Google|u vu84	Google	Google一下
+Sorry|ji3x96j03xk7	Sorry	Sorry我來晚了
+Thanks|vu,4vu,4	Thanks	Thanks謝謝
+Coffee|cp3cl3ck 	Coffee	Coffee很好喝
+Windows|e/ vup xk7	Windows	Windows更新了
+Linux|cp3jp3	Linux	Linux很穩
+Docker|ql3fu3x96xk7	Docker	Docker跑起來了
+React|vu,3fu062j0 	React	React寫前端
+Claude|cp3cl3m/4	Claude	Claude很好用
+Notion|ru41u3ru4	Notion	Notion記筆記
+Spotify|wu/ up m,4	Spotify	Spotify聽音樂
+Project|j06t/6xk7	Project	Project完成了
+Server|ej84xk7	Server	Server掛了
+Team|cp31;4	Team	Team很棒
+Bug|vu. cl3xk7	Bug	Bug修好了
+Review|wj/ eji4xk7	Review	Review通過了
+Merge|j06t/6xk7	Merge	Merge完成了
+Update|t/6ej/ 	Update	Update成功
+Taiwan|cp31;4	Taiwan	Taiwan很棒
+Monday|ul d9 cjo4	Monday	Monday要開會
+Friday|vu8410 t z04	Friday	Friday下班吃飯
+Tokyo	Tokyo	Tokyo
+April|ul tj eji6	April	April要出國
+ji3m/4Github	GitHub	我用GitHub
+ep 284ru8 gji Hello	Hello	跟大家說Hello
+vu84j3u.3Meeting	Meeting	下午有Meeting
+vu0 fm4Google|t86	Google	先去Google查
+5k4w965j; Linux	Linux	這台裝Linux
+ji3ap7m/4Python|d9 z8 	Python	我們用Python開發
+Cp56|cp3el 	CP值	CP值很高
+Kgj 	K書	K書
+Tvm4|cp3gj zj6	T恤	T恤很舒服
+Aiai6vu/6	AI模型	AI模型
+Qra83	QR碼	QR碼
+Pdf2;3	PDF檔	PDF檔
+hello world	hello world	hello world
+good morning	good morning	good morning
+ji3gji hello world	hello world	我說hello world
+284ru8 good morning	good morning	大家good morning
+ai 	摸	摸
+up 	因	因
+go6	誰	誰
+so4	內	內
+dj 	哭	哭
+su3	你	你
+ji3	我	我
+gj 	書	書
+ji 	窩	窩
+qi 	波	波
+qu 	批	批
+fu 	七	七
+vu 	西	西
+ru 	機	機
+wu 	梯	梯
+cj 	乎	乎
+rup wu0 wu0 fu4cp3cl3	很好	今天天氣很好
+ji3ap7u fu3t j3h0 	吃午餐	我們一起吃午餐
+5k4ek75j0 04u3ru/ j06t/6	完成	這個專案已經完成
+au/6wu0 yl3g;4d9 cjo4wl3xjp4	討論	明天早上開會討論
+2u04sl3nj42j4zo t;6dj94	快	電腦速度非常快
+g.3ru 2u04t6cp3s94m/4	耐用	手機電池很耐用
+wj/6g4wjo ru045k4ru8 h0 wu/ 	餐廳	同事推薦這家餐廳
+5. ai4y94ru8 d042u04u/3	看電影	週末在家看電影
+ru42k6vu0 1o4zp4y xul4	資料	記得先備份資料
+xl3g ru;3ru,3cp3fu/ tj3	很清楚	老師講解很清楚
+284ru8 ej/ yji42. cp3bp45p 	認真	大家工作都很認真
+5k41p3gj zo t;6cl3d04	好看	這本書非常好看
+w96j0 j;3xj4cp3z; 1u04	方便	台灣網路很方便

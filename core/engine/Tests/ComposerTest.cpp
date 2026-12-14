@@ -882,7 +882,7 @@ int main(int argc, char** argv) {
     auto macro = [&now](const std::string& name) { return ProjectKey::ConvertMacro("MACRO@" + name, now); };
     assert(macro("DATE_TODAY_SHORT") == "2026/11/11");
     assert(macro("DATE_TODAY_MEDIUM") == "2026年11月11日");
-    assert(macro("DATE_TODAY_MEDIUM_ROC") == "民國 115年11月11日");
+    assert(macro("DATE_TODAY_MEDIUM_ROC") == "民國115年11月11日");
     assert(macro("DATE_TODAY_MEDIUM_CHINESE") == "2026年十月初三");
     assert(macro("DATE_TODAY_MEDIUM_JAPANESE") == "令和8年11月11日");
     assert(macro("DATE_TODAY_WEEKDAY_SHORT") == "週三");
@@ -894,6 +894,7 @@ int main(int argc, char** argv) {
     assert(macro("THIS_YEAR_PLAIN") == "2026年" && macro("THIS_YEAR_PLAIN_WITH_ERA") == "西元2026年");
     assert(macro("THIS_YEAR_ROC") == "民國115年" && macro("LAST_YEAR_ROC") == "民國114年");
     assert(macro("THIS_YEAR_JAPANESE") == "令和8年" && macro("NEXT_YEAR_JAPANESE") == "令和9年");
+    assert(macro("DATE_TODAY_MEDIUM_JUCHE") == "主體115年11月11日" && macro("THIS_YEAR_JUCHE") == "主體115年");
     assert(macro("THIS_YEAR_GANZHI") == "丙午年" && macro("LAST_YEAR_GANZHI") == "乙巳年");
     assert(macro("THIS_YEAR_CHINESE_ZODIAC") == "火馬年" && macro("NEXT_YEAR_CHINESE_ZODIAC") == "火羊年");
     assert(macro("TIME_NOW_SHORT") == "晚上8:06" && macro("TIME_NOW_MEDIUM") == "晚上8:06:21");
@@ -928,6 +929,23 @@ int main(int argc, char** argv) {
     auto values = composer.candidates(composer.segments()[0]);
     assert(std::find(values.begin(), values.end(), ProjectKey::ConvertMacro("MACRO@DATE_TODAY_MEDIUM")) != values.end());
     assert(std::none_of(values.begin(), values.end(), [](const std::string& value) { return value.starts_with("MACRO@"); }));
+  }
+  // 主體, when on, right after the Japanese era's date.
+  {
+    std::string japanese = ProjectKey::ConvertMacro("MACRO@DATE_TODAY_MEDIUM_JAPANESE");
+    std::string juche = ProjectKey::ConvertMacro("MACRO@DATE_TODAY_MEDIUM_JUCHE");
+    auto offered = [&] {
+      composer.clear();
+      type(composer, "rup wu0 ");
+      return composer.candidates(composer.segments()[0]);
+    };
+    auto before = offered();
+    assert(std::find(before.begin(), before.end(), juche) == before.end());
+    lm->setJuche(true);
+    auto values = offered();
+    auto at = std::find(values.begin(), values.end(), japanese);
+    assert(at != values.end() && at + 1 != values.end() && at[1] == juche);
+    lm->setJuche(false);
   }
   // A new composition looks a date up again, though the composer keeps the words it looked up
   // without tones (ㄐㄧㄣ ㄊㄧㄢ), as after midnight.
@@ -1034,6 +1052,31 @@ int main(int argc, char** argv) {
     hanyu.clear();
     type(hanyu, "bangongshi");
     assert(hanyu.readingCount() == 3 && hanyu.text() == "辦公室");
+    // The syllables are cut anew as letters show where they end.
+    auto cutOf = [&](const std::string& keys) {
+      hanyu.clear();
+      type(hanyu, keys.c_str());
+      std::string syllables;
+      for (size_t i = 0; i < hanyu.readingCount(); i++) syllables += (i ? " " : "") + hanyu.typedLetters(i);
+      return syllables;
+    };
+    assert(cutOf("dier") == "di er" && cutOf("dierzu") == "di er zu" && cutOf("dieren") == "die ren");
+    assert(cutOf("yidazuai") == "yi da zu ai" && cutOf("nihao") == "ni hao" && cutOf("xian") == "xian");
+    // A choice can be undone until something else goes in, a literal too.
+    for (bool literalAfter : {false, true}) {
+      hanyu.clear();
+      type(hanyu, "nihao");
+      Segment word = hanyu.segments().front();
+      assert(hanyu.choose(word, hanyu.candidates(word)[1]));
+      if (literalAfter) assert(hanyu.insertLiteral("ü"));
+      assert(hanyu.undoChoice().has_value() != literalAfter);
+    }
+    // The ' of syllables since deleted holds nothing back.
+    hanyu.clear();
+    type(hanyu, "xi'an");
+    while (!hanyu.isEmpty()) assert(hanyu.backspace());
+    for (char key : std::string("dieren")) assert(hanyu.typeReadingKey(key) == Composer::KeyResult::kHandled);
+    assert(hanyu.readingCount() == 2 && hanyu.typedLetters(0) == "die" && hanyu.typedLetters(1) == "ren");
     // ' ends a syllable without a tone: xi'an is two, xian one.
     hanyu.clear();
     type(hanyu, "xi'an");

@@ -199,7 +199,9 @@ int main() {
   Protocol::Message keypad{Protocol::Request::kKeyDown, {}, false, ""};
   keypad.key.characters = "1";
   keypad.key.numpad = true;
+  keypad.key.physicalKey = 79;
   assert(Protocol::ReadMessage(Protocol::WriteMessage(keypad), readMessage) && readMessage.key.numpad && readMessage.key.characters == "1");
+  assert(readMessage.key.physicalKey == 79);
   Protocol::Message german{Protocol::Request::kKeyDown, {}, false, ""};  // Shift+2, and a dead key's flag
   german.key.characters = "\"";
   german.key.digitKey = '2';

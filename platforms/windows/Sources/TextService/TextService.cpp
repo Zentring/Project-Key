@@ -384,6 +384,21 @@ bool TextService::keyboardDisabled(ITfContext* context) {
 KeyEvent TextService::keyEvent(WPARAM vk, LPARAM lParam) const {
   KeyEvent event;
   event.shift = IsDown(VK_SHIFT);
+  if (!(lParam & (1u << 30))) {
+    unsigned scan = (lParam >> 16) & 0xff;
+    if (!(lParam & (1u << 24))) {
+      if (scan <= 88) event.physicalKey = static_cast<uint8_t>(scan);
+      if (scan == 0x73) event.physicalKey = 89;   // JIS Ro
+      if (scan == 0x7d) event.physicalKey = 124;  // Yen
+      if (scan == 0x79) event.physicalKey = 92;   // Henkan
+      if (scan == 0x7b) event.physicalKey = 94;   // Muhenkan
+    } else if (scan == 28 || scan == 53) {
+      event.physicalKey = scan == 28 ? 96 : 98;
+    } else if (scan >= 71 && scan <= 83) {
+      static constexpr uint8_t navigation[] = {102, 103, 104, 0, 105, 0, 106, 0, 107, 108, 109, 110, 111};
+      event.physicalKey = navigation[scan - 71];
+    }
+  }
   event.control = IsDown(VK_CONTROL);
   event.alt = IsDown(VK_MENU);
   event.win = IsDown(VK_LWIN) || IsDown(VK_RWIN);

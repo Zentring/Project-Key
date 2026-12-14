@@ -5,6 +5,8 @@
 // the GTK one (Gtk.cpp) and Fcitx5's own configuration page edit the same settings.
 #include <QApplication>
 #include <QCheckBox>
+#include <QButtonGroup>
+#include <QProgressBar>
 #include <QClipboard>
 #include <QColorDialog>
 #include <QComboBox>
@@ -16,6 +18,7 @@
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QFile>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QGridLayout>
@@ -80,6 +83,109 @@ const QDBusArgument& operator>>(const QDBusArgument& argument, GroupEntry& entry
 using namespace ProjectKey::SettingsRows;
 
 namespace {
+
+QWidget* StatsCard(const StatsPage& page) {
+  auto* card = new QGroupBox;
+  card->setFlat(true);
+  auto* layout = new QVBoxLayout(card);
+  layout->setContentsMargins(14, 14, 14, 14);
+  layout->setSpacing(12);
+  if (!page.message.empty()) {
+    layout->addWidget(new QLabel(QString::fromStdString(page.message)));
+    return card;
+  }
+  auto& data = page.view;
+  auto line = [&] {
+    auto* row = new QHBoxLayout;
+    layout->addLayout(row);
+    return row;
+  };
+  auto* totals = line();
+  for (int i = 0; i < 3; ++i)
+    totals->addWidget(new QLabel(QString("%1<br><big><b>%2</b></big>").arg(kTotals[i], QString::fromStdString(data.totals[i]))), 1);
+  QString legend = "少 ";
+  for (auto* color : kHeat) legend += QString("<font color='%1'>▰</font>").arg(color);
+  auto* heading = line();
+  heading->addWidget(new QLabel("<b>鍵盤熱力圖</b>"));
+  heading->addStretch();
+  heading->addWidget(new QLabel(legend + " 多"));
+  auto* board = new QFrame;
+  board->setStyleSheet("QFrame{background:#151d21;border-radius:9px}");
+  auto* grid = new QVBoxLayout(board);
+  grid->setContentsMargins(5, 5, 5, 5);
+  grid->setSpacing(0);
+  auto* group = new QButtonGroup(board);
+  auto* detail = new QLabel("點選按鍵查看次數");
+  for (auto& keys : data.rows) {
+    auto* row = new QHBoxLayout;
+    row->setSpacing(0);
+    grid->addLayout(row);
+    for (auto& key : keys) {
+      auto* cap = new QPushButton(QString::fromStdString(key.label).replace("&", "&&"));
+      cap->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+      cap->setFixedHeight(30);
+      cap->setStyleSheet(QString("QPushButton{background:%1;color:%2;font-size:%3px;border:1px solid transparent;"
+                                 "border-radius:4px;padding:0;margin:1px;%4} QPushButton:checked,QPushButton:hover{border-color:white}")
+          .arg(key.heat < 0 ? "#20292f" : kHeat[key.heat], key.heat < 0 ? "#93a1aa" : key.heat >= 4 ? "#062f29" : "white")
+          .arg(key.width > 4 ? 9 : 11)
+          .arg(key.join > 0 ? "margin-bottom:0;border-bottom-right-radius:0;border-bottom:0" :
+               key.join < 0 ? "margin-top:0;border-top-right-radius:0;border-top-left-radius:0;border-top:0" : ""));
+      cap->setEnabled(key.heat >= 0);
+      cap->setToolTip(QString::fromStdString(key.detail));
+      cap->setCheckable(true);
+      group->addButton(cap);
+      QObject::connect(cap, &QPushButton::clicked, detail, [cap, detail] { detail->setText(cap->toolTip()); });
+      if (key.selected) {
+        cap->setChecked(true);
+        detail->setText(cap->toolTip());
+      }
+      row->addWidget(cap, key.width);
+    }
+  }
+  layout->addWidget(board);
+  layout->addWidget(detail);
+  if (!data.other.empty()) {
+    auto* other = new QLabel("其他按鍵　" + QString::fromStdString(data.other));
+    other->setWordWrap(true);
+    layout->addWidget(other);
+  }
+  layout->addWidget(new QLabel("<b>手指負荷估算</b>（主鍵區，不含空白鍵）"));
+  for (auto& hand : data.hands) {
+    auto* row = line();
+    for (int i : {1, 2}) {
+      if (i == 2) row->addSpacing(24);
+      row->addWidget(new QLabel(hand[0].empty() ? (i == 1 ? "左手" : "右手") : QString::fromStdString(hand[0])), 1);
+      row->addWidget(new QLabel(QString::fromStdString(hand[i])));
+    }
+    if (hand[0].empty() && data.left >= 0) {
+      auto* bar = new QProgressBar;
+      bar->setRange(0, 1000);
+      bar->setValue(data.left);
+      bar->setFixedHeight(7);
+      bar->setTextVisible(false);
+      bar->setStyleSheet("QProgressBar{background:#8597ab;border:none} QProgressBar::chunk{background:#189987}");
+      layout->addWidget(bar);
+    }
+  }
+  layout->addWidget(new QLabel("<b>最近 7 個使用日 · 擊鍵數</b>"));
+  auto* chart = line();
+  for (auto& day : data.days) {
+    auto* column = new QVBoxLayout;
+    column->addStretch();
+    auto* bar = new QFrame;
+    bar->setFixedHeight(std::max(1, day.height));
+    bar->setStyleSheet("background:#189987;border-radius:3px;margin:0 4px");
+    for (auto* w : std::initializer_list<QWidget*>{new QLabel(QString::fromStdString(day.count)), bar, new QLabel(QString::fromStdString(day.date))}) {
+      if (auto* label = qobject_cast<QLabel*>(w)) label->setAlignment(Qt::AlignCenter);
+      w->setToolTip(QString::fromStdString(day.detail));
+      column->addWidget(w);
+    }
+    chart->addLayout(column, 1);
+  }
+  return card;
+}
+
+
 
 // A config value as text; Fcitx5 sends each as a string inside a variant.
 QString Text(const QVariant& value) {
@@ -923,6 +1029,8 @@ int main(int argc, char** argv) {
     } else {
       form = newForm(page(section.title, section.icon, section.startsRun));
     }
+    QComboBox* shape = nullptr;
+    QComboBox* legends = nullptr;
     for (const Row& row : section.rows) {
       QString key = row.key;
       if (row.kind == Row::kHeading) {
@@ -939,6 +1047,8 @@ int main(int argc, char** argv) {
         for (const char* value : row.values) values << value;
         for (const char* text : row.shown.empty() ? row.values : row.shown) shown << text;
         auto* combo = new QComboBox;
+        if (key == "StatsShape") shape = combo;
+        if (key == "StatsLegends") legends = combo;
         combo->addItems(shown);
         // The index last saved, which a refused change goes back to.
         auto show = [combo, key, values](const QVariantMap& config) {
@@ -1044,6 +1154,30 @@ int main(int argc, char** argv) {
       } else if (row.kind == Row::kSpeechModel) {
         form->addRow(label(row.title), AddOnRow(network, SpeechAddOn(row.key)));
 #endif
+      } else if (row.kind == Row::kStats) {
+        auto* report = new QVBoxLayout;
+        auto* reload = new QPushButton("更新");
+        auto* clear = new QPushButton("清除統計…");
+        auto refresh = [report, clear, shape, legends](bool remove) {
+          auto page = TypingReport(remove, shape->currentIndex(), legends->currentIndex());
+          clear->setEnabled(page.canClear);
+          if (auto* item = report->takeAt(0)) {
+            delete item->widget();
+            delete item;
+          }
+          report->addWidget(StatsCard(page));
+        };
+        for (auto* choice : {shape, legends})
+          QObject::connect(choice, qOverload<int>(&QComboBox::currentIndexChanged), clear, [refresh] { refresh(false); });
+        QObject::connect(reload, &QPushButton::clicked, clear, [refresh] { refresh(false); });
+        QObject::connect(clear, &QPushButton::clicked, [clear, refresh] {
+          if (QMessageBox::question(clear, "打字統計", "清除所有打字統計？此操作無法復原。", QMessageBox::Yes | QMessageBox::No,
+                                    QMessageBox::No) == QMessageBox::Yes) refresh(true);
+        });
+        form->addRow(bold(row.title), reload);
+        form->addRow(report);
+        form->addRow(clear);
+        refresh(false);
       } else if (row.kind == Row::kShowFolder) {
         auto* show = new QPushButton("顯示");
         QObject::connect(show, &QPushButton::clicked, [show] {

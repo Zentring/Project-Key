@@ -794,6 +794,148 @@ GtkWidget* SidebarIcon(const char* name) {
   return icon;
 }
 
+void PaintStats(GtkWidget* box, bool clear = false) {
+  auto choice = [box](const char* key) {
+    return adw_combo_row_get_selected(ADW_COMBO_ROW(g_object_get_data(G_OBJECT(box), key)));
+  };
+  auto page = TypingReport(clear, choice("StatsShape"), choice("StatsLegends"));
+  auto* remove = GTK_WIDGET(g_object_get_data(G_OBJECT(box), "clear"));
+  gtk_widget_set_sensitive(remove, page.canClear);
+  while (auto* child = gtk_widget_get_first_child(box)) gtk_box_remove(GTK_BOX(box), child);
+  auto add = [box](GtkWidget* child) { gtk_box_append(GTK_BOX(box), child); };
+  auto label = [](const std::string& title, const char* style = nullptr) {
+    auto* w = gtk_label_new(title.c_str());
+    if (style) gtk_widget_add_css_class(w, style);
+    gtk_label_set_xalign(GTK_LABEL(w), 0);
+    return w;
+  };
+  if (!page.message.empty()) {
+    add(label(page.message, "dim-label"));
+    return;
+  }
+  auto& data = page.view;
+  auto columns = [&](int spacing) {
+    auto* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, spacing);
+    gtk_box_set_homogeneous(GTK_BOX(line), true);
+    add(line);
+    return GTK_BOX(line);
+  };
+  auto* totals = columns(8);
+  for (int i = 0; i < 3; ++i) {
+    auto* cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_box_append(GTK_BOX(cell), label(kTotals[i], "dim-label"));
+    gtk_box_append(GTK_BOX(cell), label(data.totals[i], "title-2"));
+    gtk_box_append(totals, cell);
+  }
+  add(gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+  auto* heading = columns(4);
+  gtk_box_append(heading, label("鍵盤熱力圖", "heading"));
+  auto* legend = label("", "caption");
+  std::string markup = "少 ";
+  for (const char* color : kHeat) markup += std::string("<span foreground='") + color + "'>▰</span>";
+  gtk_label_set_markup(GTK_LABEL(legend), (markup + " 多").c_str());
+  gtk_label_set_xalign(GTK_LABEL(legend), 1);
+  gtk_box_append(heading, legend);
+  auto* board = gtk_grid_new();
+  gtk_grid_set_column_homogeneous(GTK_GRID(board), true);
+  gtk_widget_add_css_class(board, "pk-board");
+  add(board);
+  auto* detail = label("點選按鍵查看次數");
+  add(detail);
+  GtkToggleButton* group = nullptr;
+  int y = 0;
+  for (const auto& row : data.rows) {
+    int x = 0;
+    for (const auto& key : row) {
+      auto* button = gtk_toggle_button_new_with_label(key.label.c_str());
+      if (key.width > 4) gtk_widget_add_css_class(button, "wide");
+      if (key.join) gtk_widget_add_css_class(button, key.join > 0 ? "enter-top" : "enter-bottom");
+      gtk_grid_attach(GTK_GRID(board), button, x, y, key.width, 1);
+      x += key.width;
+      if (key.heat < 0) {
+        gtk_widget_set_sensitive(button, false);
+        continue;
+      }
+      gtk_widget_add_css_class(button, ("heat" + std::to_string(key.heat)).c_str());
+      gtk_widget_set_tooltip_text(button, key.detail.c_str());
+      if (group) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), group);
+      else group = GTK_TOGGLE_BUTTON(button);
+      g_signal_connect_object(button, "toggled", G_CALLBACK(+[](GtkToggleButton* b, GtkLabel* target) {
+        if (gtk_toggle_button_get_active(b)) gtk_label_set_text(target, gtk_widget_get_tooltip_text(GTK_WIDGET(b)));
+      }), detail, G_CONNECT_DEFAULT);
+      if (key.selected) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), true);
+    }
+    ++y;
+  }
+  if (!data.other.empty()) {
+    auto* other = label("其他按鍵　" + data.other, "caption");
+    gtk_label_set_wrap(GTK_LABEL(other), true);
+    add(other);
+  }
+  add(gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+  add(label("手指負荷估算（主鍵區，不含空白鍵）", "heading"));
+  auto* fingers = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  add(fingers);
+  for (auto& hand : data.hands) {
+    auto* pair = GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 24));
+    gtk_box_set_homogeneous(pair, true);
+    gtk_box_append(GTK_BOX(fingers), GTK_WIDGET(pair));
+    for (int side : {1, 2}) {
+      auto* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+      auto* name = label(hand[0].empty() ? (side == 1 ? "左手" : "右手") : hand[0]);
+      gtk_widget_set_hexpand(name, true);
+      gtk_box_append(GTK_BOX(line), name);
+      gtk_box_append(GTK_BOX(line), label(hand[side]));
+      gtk_box_append(pair, line);
+    }
+    if (hand[0].empty() && data.left >= 0) {
+      auto* bar = gtk_progress_bar_new();
+      gtk_widget_add_css_class(bar, "pk-hands");
+      gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), data.left / 1000.);
+      gtk_box_append(GTK_BOX(fingers), bar);
+    }
+  }
+  add(gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+  add(label("最近 7 個使用日 · 擊鍵數", "heading"));
+  auto* chart = columns(3);
+  for (auto& day : data.days) {
+    auto* cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_valign(cell, GTK_ALIGN_END);
+    gtk_widget_set_tooltip_text(cell, day.detail.c_str());
+    auto* bar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(bar, "pk-day");
+    gtk_widget_set_size_request(bar, -1, std::max(day.height, 1));
+    for (auto* w : {label(day.count, "caption"), bar, label(day.date, "caption")}) {
+      if (GTK_IS_LABEL(w)) gtk_label_set_xalign(GTK_LABEL(w), .5);
+      gtk_box_append(GTK_BOX(cell), w);
+    }
+    gtk_box_append(chart, cell);
+  }
+}
+
+void StatsStyles() {
+  std::string css = R"(
+    .pk-board { padding: 5px; background: #151d21; border-radius: 9px; }
+    .pk-board button { min-width: 0; min-height: 28px; padding: 0; margin: 1px; border: none;
+      font-size: 11px; border-radius: 4px; background: #20292f; color: white; box-shadow: none; }
+    .pk-board button.enter-top { margin-bottom: 0; border-radius: 4px 4px 0 4px; }
+    .pk-board button.enter-bottom { margin-top: 0; border-radius: 0 0 4px 4px; }
+    .pk-board button.wide { font-size: 9px; }
+    .pk-board button:checked { outline: 1px solid white; outline-offset: 0; }
+    .pk-board button:hover { filter: brightness(1.16); }
+    .pk-board button.heat4, .pk-board button.heat5 { color: #062f29; }
+    .pk-hands trough { background: #8597ab; min-height: 7px; }
+    .pk-hands progress { background: #189987; min-height: 7px; }
+    .pk-day { background: #189987; border-radius: 4px 4px 0 0; margin: 0 5px; }
+  )";
+  for (int i = 0; i < 6; ++i) css += ".pk-board button.heat" + std::to_string(i) + "{background:" + kHeat[i] + ";}";
+  auto* provider = gtk_css_provider_new();
+  gtk_css_provider_load_from_string(provider, css.c_str());
+  gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(provider),
+                                             GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  g_object_unref(provider);
+}
+
 void Activate(GtkApplication* app) {
   const std::map<std::string, std::string> config = ReadConfig();
   const bool available = !config.empty();
@@ -829,6 +971,7 @@ void Activate(GtkApplication* app) {
       adw_preferences_group_add(ADW_PREFERENCES_GROUP(groups.back()), widget);
       filled = true;
     };
+    std::map<std::string, GtkWidget*> statsChoices;
     for (const Row& row : section.rows) {
       GtkWidget* widget = nullptr;
       if (row.kind == Row::kHeading) {
@@ -845,6 +988,7 @@ void Activate(GtkApplication* app) {
         g_signal_connect_swapped(widget, "notify::active", G_CALLBACK(RefreshEnabled), gated);  // once saved
       } else if (row.kind == Row::kChoice) {
         widget = adw_combo_row_new();
+        if (!strcmp(row.key, "StatsShape") || !strcmp(row.key, "StatsLegends")) statsChoices[row.key] = widget;
         std::vector<const char*> shown = row.shown.empty() ? row.values : row.shown;
         shown.push_back(nullptr);
         GtkStringList* model = gtk_string_list_new(shown.data());
@@ -907,6 +1051,46 @@ void Activate(GtkApplication* app) {
       } else if (row.kind == Row::kSpeechModel) {
         widget = AddOnRow(SpeechAddOn(row.key));
 #endif
+      } else if (row.kind == Row::kStats) {
+        StatsStyles();
+        begin(row.title);
+        auto* report = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+        for (const auto& [key, combo] : statsChoices) {
+          g_object_set_data(G_OBJECT(report), key.c_str(), combo);
+          g_signal_connect_object(combo, "notify::selected", G_CALLBACK(+[](GObject*, GParamSpec*, GtkWidget* box) {
+            PaintStats(box);
+          }), report, G_CONNECT_DEFAULT);
+        }
+        auto* reload = gtk_button_new_with_label("更新");
+        auto* clear = gtk_button_new_with_label("清除統計…");
+        gtk_widget_add_css_class(clear, "flat");
+        gtk_widget_add_css_class(clear, "error");
+        gtk_widget_set_halign(clear, GTK_ALIGN_END);
+        g_object_set_data(G_OBJECT(report), "clear", clear);
+        adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(groups.back()), reload);
+        g_signal_connect_swapped(reload, "clicked", G_CALLBACK(+[](GtkWidget* box) { PaintStats(box); }), report);
+        g_signal_connect(clear, "clicked", G_CALLBACK(+[](GtkButton* button, gpointer label) {
+          AdwDialog* dialog = adw_alert_dialog_new("清除所有打字統計？", "此操作無法復原。");
+          adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "取消", "clear", "清除", nullptr);
+          adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "clear", ADW_RESPONSE_DESTRUCTIVE);
+          adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+          g_signal_connect_object(dialog, "response", G_CALLBACK(+[](AdwAlertDialog*, const char* response, gpointer target) {
+            if (!g_str_equal(response, "clear")) return;
+            PaintStats(GTK_WIDGET(target), true);
+          }), G_OBJECT(label), G_CONNECT_DEFAULT);
+          adw_dialog_present(dialog, GTK_WIDGET(button));
+        }), report);
+        auto* card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(card, "card");
+        gtk_widget_set_margin_start(report, 14);
+        gtk_widget_set_margin_end(report, 14);
+        gtk_widget_set_margin_top(report, 14);
+        gtk_widget_set_margin_bottom(report, 14);
+        gtk_box_append(GTK_BOX(card), report);
+        adw_preferences_group_add(ADW_PREFERENCES_GROUP(groups.back()), card);
+        adw_preferences_group_add(ADW_PREFERENCES_GROUP(groups.back()), clear);
+        PaintStats(report);
+        continue;
       } else if (row.kind == Row::kShowFolder) {
         widget = adw_action_row_new();
         GtkWidget* show = gtk_button_new_with_label("顯示");

@@ -52,6 +52,12 @@
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE82D;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
         <NavigationViewItemSeparator />
+        <NavigationViewItem Content="打字統計" Tag="StatsPage">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D2;" /></NavigationViewItem.Icon>
+        </NavigationViewItem>
+        <NavigationViewItem Content="進階" Tag="AdvancedPage">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon>
+        </NavigationViewItem>
         <NavigationViewItem Content="關於" Tag="AboutPage">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE946;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
@@ -132,6 +138,12 @@
         </StackPanel>
         <StackPanel x:Name="TypingPage" Spacing="4" Visibility="Collapsed">
           <TextBlock Margin="0,0,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="注音與拼音" />
+          <tk:SettingsCard x:Name="DigitPicksCard" Header="拼音數字鍵選字" Description="顯示候選列時，數字鍵選字，空白鍵逐詞確認。此時無法用數字標聲調">
+            <ToggleSwitch x:Name="DigitPicks" OffContent="關閉" OnContent="開啟" />
+          </tk:SettingsCard>
+          <tk:SettingsCard x:Name="CompositionLimitCard" Header="拼音組字音節上限" Description="超過上限時，自動送出前面的完整詞，保留後面的音節供修改">
+            <ComboBox x:Name="CompositionLimit" MinWidth="160" />
+          </tk:SettingsCard>
           <tk:SettingsCard x:Name="BoBanCard" Header="ㄅ半模式" Description="輸入聲調後用方向鍵選字，接著打注音就送出反白字。數字鍵直接選字，空白鍵翻頁">
             <ToggleSwitch x:Name="BoBan" OffContent="關閉" OnContent="開啟" />
           </tk:SettingsCard>
@@ -149,8 +161,12 @@
           <tk:SettingsCard x:Name="EnglishToZhuyinCard" Header="英文轉中文或日文" Description="用英文輸入 ji3，按 Tab 成「我」，開日文時 kitte 成「切手」">
             <ToggleSwitch x:Name="EnglishToZhuyin" OffContent="關閉" OnContent="開啟" />
           </tk:SettingsCard>
-          <tk:SettingsCard Header="中文或日文轉英文" Description="中文或日文（羅馬字）模式打的 hello 按 Tab 成英文">
+          <tk:SettingsCard Header="中文或日文轉英文" Description="中文或日文（羅馬字）模式打的 hello 按 Tab 成英文，注音也列入候選">
             <ToggleSwitch x:Name="ZhuyinToEnglish" OffContent="關閉" OnContent="開啟" />
+          </tk:SettingsCard>
+          <!-- Enabled while 中文或日文轉英文 is on. -->
+          <tk:SettingsCard x:Name="EnglishPhraseFirstCard" Header="整段英文優先" Description="開頭可當注音時，「up next」列在「next」前">
+            <ToggleSwitch x:Name="EnglishPhraseFirst" OffContent="關閉" OnContent="開啟" />
           </tk:SettingsCard>
         </StackPanel>
         <!-- Listed when build.ps1 built the server with llama.cpp (ADVANCED_MODEL). -->
@@ -334,6 +350,50 @@
           <TextBlock Margin="0,26,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="資料位置" />
           <tk:SettingsCard Header="資料夾" Description="自訂詞、排除詞與選字紀錄存放處">
             <Button x:Name="ShowFolder" Click="OnShowFolder" Content="顯示" />
+          </tk:SettingsCard>
+        </StackPanel>
+        <StackPanel x:Name="StatsPage" Spacing="8" Visibility="Collapsed">
+          <tk:SettingsCard Header="本機打字統計" Description="只計算小鍵收到的按鍵和送出字數。不儲存文字、按鍵順序或上傳資料">
+            <ToggleSwitch x:Name="TypingStats" OffContent="關閉" OnContent="開啟" />
+          </tk:SettingsCard>
+          <tk:SettingsCard x:Name="SwitchLifeCard" Header="單鍵敲擊提醒" Description="各鍵累計達到指定次數時提醒，僅供估算">
+            <ComboBox x:Name="SwitchLife" MinWidth="160">
+              <x:String>關閉</x:String>
+              <x:String>1,000 萬次</x:String>
+              <x:String>2,000 萬次</x:String>
+              <x:String>5,000 萬次</x:String>
+              <x:String>8,000 萬次</x:String>
+              <x:String>1 億次</x:String>
+            </ComboBox>
+          </tk:SettingsCard>
+          <tk:SettingsCard Header="鍵盤外形">
+            <ComboBox x:Name="StatsShape" MinWidth="160">
+              <x:String>ANSI</x:String>
+              <x:String>ISO</x:String>
+              <x:String>JIS</x:String>
+            </ComboBox>
+          </tk:SettingsCard>
+          <tk:SettingsCard Header="鍵帽配置" Description="只影響統計顯示，不改變輸入方式">
+            <ComboBox x:Name="StatsLegends" MinWidth="160">
+              <x:String>依鍵盤外形</x:String>
+              <x:String>美式 QWERTY</x:String>
+              <x:String>德文 QWERTZ</x:String>
+              <x:String>法文 AZERTY</x:String>
+              <x:String>日文 JIS</x:String>
+              <x:String>隱藏字母與符號</x:String>
+            </ComboBox>
+          </tk:SettingsCard>
+          <Grid Margin="0,12,0,0">
+            <TextBlock VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" Text="使用概況" />
+            <Button HorizontalAlignment="Right" Content="更新" Click="RefreshStats" />
+          </Grid>
+          <StackPanel x:Name="StatsReport" Spacing="12" Padding="14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" />
+          <Button x:Name="ClearStatsButton" HorizontalAlignment="Right" Content="清除統計…" Click="ClearStats" />
+        </StackPanel>
+        <StackPanel x:Name="AdvancedPage" Spacing="4" Visibility="Collapsed">
+          <TextBlock Margin="0,0,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="日期" />
+          <tk:SettingsCard Header="主體紀元" Description="今天、今年等日期也列出北韓紀年，如 主體115年">
+            <ToggleSwitch x:Name="Juche" OffContent="關閉" OnContent="開啟" />
           </tk:SettingsCard>
         </StackPanel>
         <StackPanel x:Name="AboutPage" Spacing="4" Visibility="Collapsed">

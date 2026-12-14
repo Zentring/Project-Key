@@ -616,6 +616,28 @@ int main() {
 
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CandidatePosition"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"Abbreviated"];
+    // Exercise the settings through the same defaults and IMK events as the input method.
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    [prefs setInteger:5 forKey:PKKeyboardLayoutKey];
+    [prefs setBool:YES forKey:PKTypingCandidatesKey];
+    [prefs setBool:YES forKey:PKDigitPicksKey];
+    FakeClient *pinyinClient = [FakeClient new];
+    PKInputController *pinyin = [[PKInputController alloc] init];
+    Type(pinyin, pinyinClient, @"shi");
+    PKPanelContent *numbered = PKCandidatePanel.shared.content;
+    assert(numbered.selectedRow == 0 && numbered.rows.firstObject.count > 1);
+    NSString *picked = numbered.rows.firstObject[1];
+    assert([pinyin handleEvent:Key(@"2", kVK_ANSI_2) client:pinyinClient]);
+    assert([pinyinClient.committed isEqualToString:picked] && !pinyinClient.marked.length);
+    [prefs setBool:NO forKey:PKDigitPicksKey];
+    [prefs setInteger:2 forKey:PKCompositionLimitKey];
+    [pinyinClient.committed setString:@""];
+    Type(pinyin, pinyinClient, @"nihaonihaonihao");
+    assert(pinyinClient.committed.length && pinyinClient.marked.length);
+    [pinyin handleEvent:Key(@"\x1b", kVK_Escape) client:pinyinClient];
+    for (NSString *key in @[PKKeyboardLayoutKey, PKTypingCandidatesKey, PKDigitPicksKey, PKCompositionLimitKey]) {
+      [prefs removeObjectForKey:key];
+    }
     std::printf("IMKControllerTest passed\n");
   }
   return 0;

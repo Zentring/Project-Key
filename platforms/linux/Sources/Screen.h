@@ -10,6 +10,8 @@
 #include <fcitx-utils/rect.h>
 #include <fcitx/inputcontext.h>
 
+#include <algorithm>
+#include <utility>
 #include <functional>
 #include <memory>
 #include <string>
@@ -26,6 +28,13 @@ constexpr float kWindowRadius = 8;
 // In pixels, from where Screen::caret says.
 struct Frame {
   int x = 0, y = 0, width = 0, height = 0;
+
+  // All rows share the parent origin, even when the surface is padded above
+  // the caret or the compositor has shifted the popup away from an edge.
+  Frame inSurface(const Frame& parent, int surfaceHeight) const {
+    int top = parent.y < 0 ? surfaceHeight + parent.y : parent.y;
+    return {std::max(0, parent.x), top + y - parent.y, width, height};
+  }
 
   Frame adjacent(bool above, int gap, int w, int h) const {
     return {x, above ? y - gap - h : y + height + gap, w, h};
@@ -61,8 +70,27 @@ class Window {
   bool needsCaret = false;
   int minimumSurfaceWidth = 0, minimumSurfaceHeight = 0;  // Wayland only: transparent room beyond the frame
   Frame frame;
-  // Wayland draws these non-interactive rows in the same popup as the candidates.
+  // The parent draws the row. Only its rounded backdrop belongs to this window.
+  Window* backdropParent = nullptr;
+  virtual bool commitBackdrop(float) { return false; }
+  // Some compositors move only the last IM popup when the app lays out preedit.
+  virtual void afterPreedit(std::function<void()>) {}
+
   Frame proofFrame, hintFrame;
+
+  std::pair<int, int> surfaceExtent() const {
+    int left = std::min(0, frame.x), top = std::min(0, frame.y);
+    int width = std::max(1, std::max(0, frame.x + frame.width) - left);
+    int height = std::max(1, std::max(0, frame.y + frame.height) - top);
+    for (const Frame& row : {proofFrame, hintFrame}) {
+      if (!row.height) continue;
+      width = std::max(width, row.x + row.width - left);
+      height = std::max(height, row.y < 0 ? -row.y : row.y + row.height);
+    }
+    width = std::max(width, minimumSurfaceWidth);
+    height = std::max(height, minimumSurfaceHeight);
+    return {width, height};
+  }
   bool mapped = false;
   bool blurred = false;
 };
@@ -84,6 +112,9 @@ class Screen {
   // Whether the compositor moves popups across the caret itself (Wayland),
   // rather than Panel placing windows in screen coordinates.
   virtual bool compositorPlaces() const { return false; }
+  // Subsurfaces need their parent mapped first and committed last. Independent
+  // blur popups need the opposite order to stay behind the candidate content.
+  virtual bool synchronizedBackdrops(const fcitx::InputContext&) const { return false; }
   // Whether a window's corners and alpha show through.
   virtual bool composited() = 0;
   // Whether the compositor blurs behind a window that asks.

@@ -169,6 +169,16 @@ FCITX_CONFIGURATION(
     fcitx::Option<fcitx::Color> customBadgeColor{this, "CustomBadgeColor", "自訂切換提示色", RgbColor(Settings::DefaultValue(Setting::kCustomBadgeColor))};
     fcitx::Option<bool> nextDoubtful{this, "NextDoubtful", "選完跳到下一個可疑處", DefaultFlag(Setting::kNextDoubtful)};
     fcitx::Option<bool> wheelScroll{this, "WheelScroll", "滾輪捲動候選列", DefaultFlag(Setting::kWheelScroll)};
+    fcitx::Option<int, fcitx::IntConstrain> statsShape{this, "StatsShape", "鍵盤外形", 0, fcitx::IntConstrain(0, 2)};
+    fcitx::Option<int, fcitx::IntConstrain> statsLegends{this, "StatsLegends", "鍵帽配置", 0, fcitx::IntConstrain(0, 5)};
+    fcitx::Option<bool> typingStats{this, "TypingStats", "本機打字統計", DefaultFlag(Setting::kTypingStats)};
+    fcitx::Option<int, fcitx::IntConstrain> switchLife{
+        this, "SwitchLife", "單鍵敲擊提醒", Settings::DefaultValue(Setting::kSwitchLife), fcitx::IntConstrain(0)};
+    fcitx::Option<bool> digitPicks{this, "DigitPicks", "拼音數字鍵選字", DefaultFlag(Setting::kDigitPicks)};
+    fcitx::Option<bool> juche{this, "Juche", "主體紀元", DefaultFlag(Setting::kJuche)};
+    fcitx::Option<bool> englishPhraseFirst{this, "EnglishPhraseFirst", "整段英文優先", DefaultFlag(Setting::kEnglishPhraseFirst)};
+    fcitx::Option<int, fcitx::IntConstrain> compositionLimit{
+        this, "CompositionLimit", "拼音組字音節上限（0 為不限）", Settings::DefaultValue(Setting::kCompositionLimit), fcitx::IntConstrain(0)};
     fcitx::Option<bool> boBan{this, "BoBan", "ㄅ半模式", DefaultFlag(Setting::kBoBan)};
     fcitx::Option<bool> omitTones{this, "OmitTones", "省略聲調", DefaultFlag(Setting::kOmitTones)};
     fcitx::Option<bool> abbreviated{this, "Abbreviated", "簡拼", DefaultFlag(Setting::kAbbreviated)};
@@ -237,6 +247,14 @@ class ConfigSettings : public Settings {
       case Setting::kProofPreviewLastOn: return LastOn(*config_.proofPreviewLastOn);
       case Setting::kChoosingProofLastOn: return LastOn(*config_.choosingProofLastOn);
       case Setting::kAbbreviated: return *config_.abbreviated;
+      case Setting::kStatsShape: return *config_.statsShape;
+      case Setting::kStatsLegends: return *config_.statsLegends;
+      case Setting::kTypingStats: return *config_.typingStats;
+      case Setting::kSwitchLife: return *config_.switchLife;
+      case Setting::kDigitPicks: return *config_.digitPicks;
+      case Setting::kJuche: return *config_.juche;
+      case Setting::kEnglishPhraseFirst: return *config_.englishPhraseFirst;
+      case Setting::kCompositionLimit: return *config_.compositionLimit;
       case Setting::kBoBan: return *config_.boBan;
       case Setting::kOmitTones: return *config_.omitTones;
       case Setting::kFuzzySounds: return *config_.fuzzySounds;
@@ -473,7 +491,7 @@ class Session : public fcitx::InputContextProperty, public Client {
   // expanded grid's rows as lines of text.
   void showPanel(const PanelContent& content) override {
     if (ownPanel()) {
-      panel_.show(ic_, content, anchor());
+      panel_.show(ic_, content, anchor(), /*preedit=*/true);
       return;
     }
     shown_ = content;
@@ -599,7 +617,11 @@ class Session : public fcitx::InputContextProperty, public Client {
       panel_.showBadge(ic_, label, anchor());
       return;
     }
+#ifdef PROJECTKEY_CUSTOM_INFO
+    instance_->showCustomInputMethodInformation(&ic_, label);
+#else
     instance_->showInputMethodInformation(&ic_);
+#endif
   }
 
   void beep() override {}
@@ -1045,6 +1067,9 @@ class Engine : public fcitx::InputMethodEngineV2 {
     Session* session = event.inputContext()->propertyFor(&factory_);
     Active active(session);
     Controller& controller = session->controller;
+    auto capabilities = event.inputContext()->capabilityFlags();
+    controller.setPersonalEnabled(!capabilities.test(fcitx::CapabilityFlag::Password) &&
+                                  !capabilities.test(fcitx::CapabilityFlag::Sensitive));
     fcitx::Key key = event.rawKey();
     fcitx::KeySym sym = key.sym();
     if (!event.isRelease() && SwitchesScript(settings_) && settings_.flag(Setting::kSimplifiedToggle) &&
@@ -1082,6 +1107,7 @@ class Engine : public fcitx::InputMethodEngineV2 {
 
     KeyEvent k;
     fcitx::KeyStates states = key.states();
+    if (!states.test(fcitx::KeyState::Repeat) && key.code() >= 9 && key.code() < 136) k.physicalKey = key.code() - 8;
     k.shift = states.test(fcitx::KeyState::Shift);
     k.control = states.test(fcitx::KeyState::Ctrl);
     k.alt = states.test(fcitx::KeyState::Alt);

@@ -80,6 +80,8 @@ class Lexicon : public McBopomofo::McBopomofoLM {
   // log10 P(reading | word)" a line: the word pairs do not know 今日 read こんにち from 今日 read きょう.
   void setJapanese(const std::string& penaltiesPath = "");
   bool isJapanese() const { return japanese_; }
+  // 主體 (Setting::kJuche): each date and year of a Japanese era is followed by North Korea's (InputMacro.h).
+  void setJuche(bool on) { juche_ = on; }
   // Unmaps the pages lookups have read, as Bigram::releasePages; a composer does when a composition ends,
   // so the lexicon (10 MB, read whole for the reading penalties) and 日's add little to what the models hold.
   void releasePages() const;
@@ -96,6 +98,7 @@ class Lexicon : public McBopomofo::McBopomofoLM {
   std::vector<std::pair<std::string, std::vector<std::string>>> emojiGroups_;  // name, emoji
   std::unordered_map<std::string, std::vector<std::string>> emojiByReading_;
   bool japanese_ = false;
+  bool juche_ = false;
   mutable bool readingPriorsBuilt_ = false;
   mutable std::unordered_map<std::string, ReadingPrior> readingPriors_;
 };
@@ -160,6 +163,13 @@ class Composer {
   bool insertLiteral(const std::string& text);
   // Removes the last reading key, or the syllable before the cursor.
   bool backspace();
+  // How many readings stand before the last `limit`, in whole words; the last word always stays.
+  size_t overflow(size_t limit) const;
+  // Takes the first `count` readings (whole words) out and returns their text, which the rest then follow.
+  std::string popFront(size_t count);
+  // Puts the syllables of the last word chosen since a key was typed back as they were, and returns
+  // where they start; none when there is no such word.
+  std::optional<size_t> undoChoice();
   // Removes the syllable after the cursor.
   bool deleteForward();
 
@@ -240,6 +250,9 @@ class Composer {
   std::string pendingReading() const { return readingShown_ ? "" : reading_.composedString(); }
   // The open syllable's symbols while its word is in the text, just before the cursor.
   std::string shownReading() const { return readingShown_ ? reading_.composedString() : ""; }
+  // The open syllable as a composition of letters spells it: as typed, but 雙拼's keys in 漢語拼音 (ug as
+  // sheng, a lone u as sh), or as typed while they spell nothing yet (微軟's o before its final).
+  std::string openSpelling() const;
   std::string text() const;
   // The letters a romanization's syllable at `index` was typed as: r for the ㄖ it went in as, tia for
   // the syllables it begins. Empty for one typed otherwise (雙拼 shows 漢語拼音), picked or punctuation.
@@ -278,6 +291,10 @@ class Composer {
   KeyResult insertPendingSyllable(const Reading& untoned);
   bool startsSyllable(char key) const;
   bool moveInitialForward(char key);
+  // For a letter that cannot go on spelling the open syllable: cuts it and the last syllables' letters anew
+  // when another cut leaves fewer initials alone, or as many in fewer syllables: di er for die r, zu ai for
+  // zua and an i, which begins no syllable.
+  bool resplit(char key);
   bool joinPrevious(const Formosa::Mandarin::BopomofoSyllable& toned);
   void showReading(bool ending = false);
   void hideReading();
@@ -329,7 +346,14 @@ class Composer {
   std::vector<std::string> typed_;  // typedLetters() of each of grid_'s readings
   Reading reading_;
   bool afterApostrophe_ = false;  // the open syllable began after ' ended the one before
+  size_t apostropheCursor_ = 0;  // where the last ' cut, which resplit() keeps to
   bool readingShown_ = false;  // the open syllable is in the grid, toneless, right before the cursor
+  // The readings a choice took the place of, for undoChoice(); typing forgets them.
+  struct Choice {
+    size_t start = 0, length = 0;  // of the word chosen
+    std::vector<std::string> readings, letters;
+  };
+  std::vector<Choice> undoableChoices_;
   std::string hanBefore_;      // the Han characters right before the composition, at most kSentenceBeforeLength
   std::vector<uint32_t> sentenceBefore_;  // the text before as the sentence model was trained on it; 0 ends a sentence
   std::unordered_set<uint64_t> recurBigrams_;  // adjacent Han pairs in the last 64 Han chars before caret

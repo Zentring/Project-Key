@@ -303,6 +303,7 @@ inline std::string WriteMessage(const Message& m) {
   w.boolean(true);  // refines
   w.boolean(m.place.scrolls);
   w.boolean(m.key.emojiList);
+  if (m.key.physicalKey) w.u8(m.key.physicalKey);
   return w.bytes();
 }
 
@@ -336,6 +337,7 @@ inline bool ReadMessage(const std::string& bytes, Message& m) {
   if (r.more()) m.refines = r.boolean();  // absent from a text service from before deferred reranking
   if (r.more()) m.place.scrolls = r.boolean();
   if (r.more()) m.key.emojiList = r.boolean();
+  if (r.more()) m.key.physicalKey = r.u8();
   return r.ok();
 }
 

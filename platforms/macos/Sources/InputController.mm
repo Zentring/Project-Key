@@ -886,6 +886,17 @@ class ClientAdapter : public ProjectKey::Client {
 ProjectKey::KeyEvent KeyEventFrom(NSEvent *event) {
   NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
   ProjectKey::KeyEvent key;
+  // Apple virtual key codes to physical Linux input codes, independent of the active layout.
+  static constexpr uint8_t positions[128] = {
+      30,31,32,33,35,34,44,45,46,47,86,48,16,17,18,19,
+      21,20,2,3,4,5,7,6,13,10,8,12,9,11,27,24,
+      22,26,23,25,28,38,36,40,37,39,43,51,53,49,50,52,
+      15,57,41,14,0,1,0,0,0,0,0,0,0,0,0,0,
+      0,83,0,55,0,78,0,0,0,0,0,98,96,0,74,0,
+      0,0,82,79,80,81,75,76,77,71,0,72,73,124,89,0,
+      63,64,65,61,66,67,0,87,0,0,0,0,0,68,0,88,
+      0,0,110,102,104,111,62,107,60,109,59,105,106,108,103,0};
+  if (!event.isARepeat && event.keyCode < 128) key.physicalKey = positions[event.keyCode];
   switch (event.keyCode) {
     case kVK_Space: key.key = Key::kSpace; break;
     case kVK_Return:

@@ -36,9 +36,10 @@ constexpr char kTextFont[] = "Noto Sans CJK TC";
 constexpr char kMonoFont[] = "Noto Sans Mono, DejaVu Sans Mono, monospace";
 constexpr char kKeyFont[] = "Noto Sans, sans-serif";
 constexpr char kReplacedArrow[] = " → ";
-// The background's opacity over a blur. Thicker than over Acrylic (0.6):
-// KWin's blur adds no tint of its own, so over a white page 0.6 dark reads as light gray.
-constexpr float kAcrylicTint = 0.85f;
+// Let the compositor's blur show through both rows. Keep the small mode
+// badge more opaque so its glyph stays readable over bright backgrounds.
+constexpr float kRowTint = 0.72f;
+constexpr float kBadgeTint = 0.85f;
 
 // The colors on the dark or the light fill; the accent and danger are the same on both, and the
 // soft accent is the theme's (Panel::theme_).
@@ -157,7 +158,7 @@ void RoundedRect(cairo_t* cr, double left, double top, double right, double bott
 void DrawBackground(cairo_t* cr, float width, float height, bool rounded, bool blurred, bool light) {
   const Palette& colors = PaletteOf(light);
   RoundedRect(cr, 0.5, 0.5, width - 0.5, height - 0.5, rounded ? kWindowRadius : 0);
-  SetColor(cr, colors.background, blurred ? kAcrylicTint : 1);
+  SetColor(cr, colors.background, blurred ? kRowTint : 1);
   cairo_fill_preserve(cr);
   SetColor(cr, colors.line, blurred ? 0.6f : 1);
   cairo_set_line_width(cr, 1);
@@ -503,7 +504,7 @@ Panel::Rect Panel::shownSelectionRect() const {
           mix(pillFrom_.bottom, pillTo_.bottom)};
 }
 
-void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fcitx::Rect& anchor) {
+void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fcitx::Rect& anchor, bool preedit) {
   if (!ok()) return;
   use(ic);
   scale_ = screen_->scale();  // GNOME's extension reports it after Project Key loads
@@ -550,6 +551,10 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   if (!wasVisible) {
     rounded_ = screen_->composited();
     panel_->setBlur(blurs());
+    if (!needsRowWindows()) {
+      proof_.reset();
+      hint_.reset();
+    }
     startFade(panelFade_, 1);
   }
 
@@ -603,7 +608,7 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   if (split) {
     proofContent_ = content;
     panel_->proofFrame = {0, 0, proofWindowWidth, proofWindowHeight};
-    if (!screen_->compositorPlaces()) {
+    if (needsRowWindows()) {
       if (!proof_) proof_ = screen_->createWindow([this] { paintProof(); }, [this] { paintProof(); });
       if (!proof_->mapped) proof_->setBlur(blurs());
     }
@@ -614,18 +619,37 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   }
   if (shownHint) panel_->hintFrame = {0, 0, hintWidth, hintHeight()};
   placeRows();
+  synchronizedBackdrops_ = panel_->blurred && (split || shownHint) && screen_->synchronizedBackdrops(ic);
+  if (synchronizedBackdrops_) panel_->map(ic);
   if (split && proof_) {
     proof_->setOpacity(fadeAlpha(panelFade_));
     proof_->map(ic);
   }
+  if (shownHint && hint_) {
+    hint_->setOpacity(fadeAlpha(hintFade_));
+    hint_->map(ic);
+  }
   panel_->setOpacity(fadeAlpha(panelFade_));  // before the window shows
-  panel_->map(ic);
+  if (!synchronizedBackdrops_) panel_->map(ic);
+  if (preedit && panel_->blurred && (split || shownHint)) {
+    panel_->afterPreedit([this] {
+      if (!owner_ || !content_ || panelFade_.hiding()) return;
+      bool remapped = false;
+      for (auto* row : {proof_.get(), hint_.get()}) {
+        if (!row || !row->mapped || !row->backdropParent) continue;
+        row->map(*owner_);
+        remapped = true;
+      }
+      if (!remapped) return;
+      panel_->map(*owner_);  // last popup keeps tracking the caret
+      paintPanel();
+    });
+  }
   paintPanel();
   if (badge_ && badge_->mapped) {  // the badge and the panel both sit under the caret
     avoidPanel();
     paintBadge();
   }
-  if (hint_ && hint_->mapped) paintHint();
   if (sliding_ || resizing_ || panelFade_.start) startTimer(panelTimer_, &Panel::tickPanel);
   screen_->sync();
   ReleaseFontPages();
@@ -697,7 +721,6 @@ bool Panel::tickPanel() {
     }
   }
   paintPanel();
-  if (hint_ && hint_->mapped) paintHint();
   return sliding_ || resizing_ || panelFade_.start || hintFade_.start;
 }
 
@@ -750,7 +773,7 @@ void Panel::releaseFonts() {
 
 void Panel::showHint(fcitx::InputContext& ic, const PanelContent& hint) {
   if (!ok() || !panel_ || !panel_->mapped || &ic != owner_) return;
-  if (!screen_->compositorPlaces() && !hint_) hint_ = screen_->createWindow([this] { paintHint(); }, [this] { paintHint(); });
+  if (needsRowWindows() && !hint_) hint_ = screen_->createWindow([this] { paintHint(); }, [this] { paintHint(); });
   if (!hintContent_ || hintFade_.hiding()) {
     if (hint_) hint_->setBlur(blurs());
     startFade(hintFade_, 1);
@@ -759,14 +782,9 @@ void Panel::showHint(fcitx::InputContext& ic, const PanelContent& hint) {
   bool reflow = !hintContent_ || proofWidth(*hintContent_) != proofWidth(hint);
   hintContent_ = hint;
   // Placed without room for a hint under it, the window may have to go above the text now.
-  if (reflow) show(ic, givenContent(), anchor_);
-  if (hint_) {
-    hint_->setOpacity(fadeAlpha(hintFade_));
-    hint_->map(ic);
-    paintHint();
-  } else if (!reflow) {
-    paintPanel();
-  }
+  if (reflow) show(ic, givenContent(), anchor_, /*preedit=*/true);
+  else if (screen_->compositorPlaces()) paintPanel();
+  else paintHint();
   if (hintFade_.start) startTimer(panelTimer_, &Panel::tickPanel);
   screen_->sync();
 }
@@ -780,7 +798,7 @@ void Panel::hideHint() {
     return;
   }
   finishHideHint();
-  if (!hint_) paintPanel();
+  if (screen_->compositorPlaces()) paintPanel();
 }
 
 void Panel::finishHideHint() {
@@ -806,6 +824,18 @@ void Panel::placeRows() {
   };
   attach(panel_->proofFrame, kProofWindowGap, proof_.get());
   attach(panel_->hintFrame, kHintGap, hint_.get());
+
+  // Match the parent's actual surface during every animation frame, including
+  // when a shrinking candidate row still exceeds the target width.
+  if (screen_->compositorPlaces() && panel_->blurred) {
+    auto [width, height] = panel_->surfaceExtent();
+    for (Window* row : {proof_.get(), hint_.get()}) {
+      if (!row) continue;
+      row->backdropParent = panel_.get();
+      row->minimumSurfaceWidth = width;
+      row->minimumSurfaceHeight = height;
+    }
+  }
 }
 
 void Panel::paintHint() {
@@ -848,6 +878,8 @@ void Panel::paintPanel() {
   }
 
   cairo_restore(cr);
+  // Smithay can move only the newest popup after a preedit change. Keep
+  // every visible pixel in that popup, even when blur needs separate regions.
   if (screen_->compositorPlaces()) {
     auto drawRow = [&](const Frame& row, const PanelContent& content, float opacity) {
       cairo_save(cr);
@@ -867,8 +899,12 @@ void Panel::paintPanel() {
   cairo_pop_group_to_source(cr);
   float alpha = fadeAlpha(panelFade_);
   PaintGroup(cr, panel_->setOpacity(alpha) ? 1 : alpha);
-  panel_->endPaint(cr);
-  if (proof_) paintProof();  // fades with the candidate window
+  // Synchronized Wayland children latch on the parent commit. Other backends
+  // keep their usual stacking order.
+  if (!synchronizedBackdrops_) panel_->endPaint(cr);
+  if (proof_) paintProof();
+  if (hint_ && hint_->mapped) paintHint();
+  if (synchronizedBackdrops_) panel_->endPaint(cr);
 }
 
 void Panel::paintProof() {
@@ -877,8 +913,18 @@ void Panel::paintProof() {
 
 // A window showing a proof row alone: the Tab hint, or 直式's proof row.
 void Panel::paintProofWindow(Window& window, const PanelContent& content, float alpha) {
+  if (window.backdropParent && window.commitBackdrop(alpha)) return;
   cairo_t* cr = window.beginPaint();
   if (!cr) return;
+  if (window.backdropParent) {
+    // Only the backdrop belongs to this surface. Clear recycled buffers so
+    // neither text nor the rounded tint can lag behind the candidate popup.
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    window.setOpacity(alpha);
+    window.endPaint(cr);
+    return;
+  }
   bool blurred = window.blurred;
   cairo_push_group(cr);
   setFontOptions(blurred);
@@ -1225,7 +1271,7 @@ void Panel::paintBadge() {
   float width = badge_->frame.width / scale_;
   const Palette& colors = PaletteOf(light_);
   RoundedRect(cr, 0.25, 0.25, width - 0.25, kBadgeSide - 0.25, badgeFades_ ? kWindowRadius : 0);
-  SetColor(cr, colors.background, badge_->blurred ? kAcrylicTint : 1);
+  SetColor(cr, colors.background, badge_->blurred ? kBadgeTint : 1);
   cairo_fill_preserve(cr);
   cairo_set_source_rgba(cr, 0, 0, 0, colors.edge);
   cairo_set_line_width(cr, 0.5);

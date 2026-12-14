@@ -160,6 +160,17 @@ enum class Setting {
   kBoBan,               // ㄅ半: choose and commit one Zhuyin syllable at a time
   kShowWidthFill,       // fill the floating mode badge according to character width
   kTraditionalChinese,  // 繁體中文: typed in 中; with 簡體中文 and 日文, at least one is on (TraditionalOn)
+  // 拼音: the syllables the composition keeps open to correction, the words before them sent as typing
+  // goes on; 0 keeps them all.
+  kCompositionLimit,
+  kDigitPicks,  // 拼音: the digit row picks from the row shown while typing, instead of typing tones
+  kJuche,       // 主體紀元: dates and years also offer North Korea's era (Lexicon::setJuche)
+  kEnglishPhraseFirst,  // 整段英文優先: English whose first word also spells a first-tone syllable (up next) is offered
+                        // whole before the reading of that word as Chinese (因next); off, after it
+  kTypingStats,         // local aggregates only, off by default
+  kStatsShape,          // ANSI, ISO or JIS
+  kStatsLegends,        // default, US, German, French, Japanese or blank
+  kSwitchLife,          // presses per key before a reminder, 0 disables it
 };
 
 // The folder, under the platform's user data, of the speech model Setting::kSpeechModel names; the
@@ -208,6 +219,8 @@ struct DictationState {
 
 enum class InputMode { kChinese, kEnglish, kJapanese };
 
+class TypingStats;
+
 // What every session shares: the models, settings and the 中/英 switch.
 struct Environment {
   std::shared_ptr<Lexicon> lm;
@@ -226,6 +239,7 @@ struct Environment {
   // Persistent user correction memory (choices.txt, mode 0600, 14-day half-life).
   std::shared_ptr<UserChoices> userChoices;
   std::string userChoicesPath;
+  std::shared_ptr<TypingStats> typingStats;
   bool userChoicesDirty = false;
   std::chrono::steady_clock::time_point userChoicesSaved;
   // Taiwan mixed English+Chinese words and official brand/technical casing.
@@ -461,6 +475,7 @@ struct KeyEvent {
   bool numpad = false;  // a key on the numeric keypad
   char digitKey = 0;    // '1' to '9' for the digit row's keys, whatever the layout types with them
   bool dead = false;    // the system's layout types nothing with it alone, but with the key after it (^ then e: ê)
+  uint8_t physicalKey = 0;  // Linux input code, zero for repeats and synthetic events
   bool emojiList = false;  // the platform's own key for the emoji groups, which opens them where ~ would (Setting::kEmojiList)
 };
 
@@ -583,7 +598,8 @@ class Controller {
   std::optional<RunOffer> englishRunOffer();
   void showEnglishHint();
   void trackZhuyin(const KeyEvent& event);
-  std::optional<std::string> englishTyped();
+  // The words typed before the English, and the English, for each reading of the keys.
+  std::vector<std::pair<std::string, std::string>> englishTyped();
   std::optional<std::string> englishOf(const std::string& typed) const;
   std::optional<std::pair<InputMode, std::string>> compositionOffer();
   bool convertComposition();
@@ -734,6 +750,8 @@ class Controller {
   void showPanel(PanelContent content);
   void hidePanel();
 
+  TypingStats* stats();
+  void insertText(const std::string& text);
   Environment& env_;
   bool personal_;
   Composer::Profile profile_ = Composer::Profile::kDefault;
@@ -789,9 +807,28 @@ class Controller {
     bool literal = false;
     bool preferred = false;
     bool known = false;
+    std::vector<std::string> befores;  // Zhuyin's: the words typed before each offer's letters, sent with it
+    bool capital = false;  // Zhuyin's offer begins with the capital the app typed (Controller::capital_)
   } roman_;
   bool romanCandidate(int index) const;
+  // Whether the offers are candidates of `segment`: 拼音's of the first word, Zhuyin's of the last, where the letters end.
+  bool offersAt(const Segment& segment) const;
+  // Zhuyin's offers before any syllable closes (email, its keys none): the row shown while typing has them alone.
+  bool offersAlone() const;
   void updateRomanOffers();
+  // Zhuyin's keys as English or a mixed word (cp then ㄓˊ: CP值), offered beside the Zhuyin's own words.
+  void updateZhuyinOffers();
+  // Sends a romanization's words beyond Setting::kCompositionLimit, as McBopomofo does when its buffer fills.
+  void commitOverflow();
+  // 拼音's Backspace right after choosing, with letters still to choose for: the word goes back to its
+  // letters. False otherwise.
+  bool undoChoice();
+  // 拼音's Space in the numbered row, with words after the highlighted one: takes it and goes on to the
+  // next. False when it is the last, which Space sends with the sentence.
+  bool pickHighlighted();
+  // Opens the candidates on the one after the guess, which the row shown while typing highlights.
+  void startChoosingAtNext();
+  bool digitsPick() const { return romanized() && env_.settings->flag(Setting::kDigitPicks); }
   void sendRoman(std::string word, bool learn = false);
   std::string zhuyinKeys_;
   bool zhuyinEdited_ = false;  // another key changed the composition apart from zhuyinKeys_

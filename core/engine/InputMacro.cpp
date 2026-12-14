@@ -60,10 +60,13 @@ std::string MonthDay(const year_month_day& date) {
   return std::to_string(static_cast<unsigned>(date.month())) + "月" + std::to_string(static_cast<unsigned>(date.day())) + "日";
 }
 
-// 民國 115, or, before 1912, 民國前 1.
-std::string Roc(int y, const char* space) {
-  return (y > 1911 ? "民國" : "民國前") + std::string(space) + std::to_string(y > 1911 ? y - 1911 : 1912 - y);
+// 民國115, or, before 1912, 民國前1; without the space ICU puts in a date's (民國 115年).
+std::string Roc(int y) {
+  return (y > 1911 ? "民國" : "民國前") + std::to_string(y > 1911 ? y - 1911 : 1912 - y);
 }
+
+// 主體115年, North Korea's count from 1912; empty before it.
+std::string JucheYear(int y) { return y > 1911 ? "主體" + std::to_string(y - 1911) + "年" : ""; }
 
 // 令和8年, with 元年 for an era's first year when gannen; empty before 明治.
 std::string JapaneseYear(const year_month_day& date, bool gannen) {
@@ -139,11 +142,16 @@ std::string Convert(std::string_view name, const std::tm& now) {
              std::to_string(static_cast<unsigned>(date.day()));
     }
     if (form == "_MEDIUM") return std::to_string(YearOf(date)) + "年" + MonthDay(date);
-    if (form == "_MEDIUM_ROC") return Roc(YearOf(date), " ") + "年" + MonthDay(date);
+    if (form == "_MEDIUM_ROC") return Roc(YearOf(date)) + "年" + MonthDay(date);
     if (form == "_MEDIUM_CHINESE") return ChineseDate(date);
     if (form == "_MEDIUM_JAPANESE") {
       std::string era = JapaneseYear(date, /*gannen=*/true);
       return era.empty() ? "" : era + MonthDay(date);
+    }
+    // Not McBopomofo's: Lexicon::setJuche offers it after _MEDIUM_JAPANESE.
+    if (form == "_MEDIUM_JUCHE") {
+      std::string juche = JucheYear(YearOf(date));
+      return juche.empty() ? "" : juche + MonthDay(date);
     }
     if (form == "_WEEKDAY_SHORT") return std::string("週") + kWeekdays[weekdayIndex];
     if (form == "_WEEKDAY") return std::string("星期") + kWeekdays[weekdayIndex];
@@ -161,9 +169,10 @@ std::string Convert(std::string_view name, const std::tm& now) {
     std::string_view form = name.substr(prefix.size());
     if (form == "PLAIN") return std::to_string(y) + "年";
     if (form == "PLAIN_WITH_ERA") return "西元" + std::to_string(y) + "年";
-    if (form == "ROC") return Roc(y, "") + "年";
+    if (form == "ROC") return Roc(y) + "年";
     // The era of the same day that year.
     if (form == "JAPANESE") return JapaneseYear(year_month_day{year{y}, today.month(), today.day()}, /*gannen=*/false);
+    if (form == "JUCHE") return JucheYear(y);
     if (form == "GANZHI") return Sexagenary(y, /*zodiac=*/false);
     // McBopomofo's LAST_ and NEXT_YEAR_CHINESE_ZODIAC give this year's; these give their own year's.
     if (form == "CHINESE_ZODIAC") return Sexagenary(y, /*zodiac=*/true);
