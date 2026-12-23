@@ -10,7 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "Controller.h"
+#include "common/Client.h"
+#include "common/Settings.h"
 
 namespace ProjectKey::Protocol {
 
@@ -27,7 +28,7 @@ constexpr uint32_t kFirstFramed = 5;
 
 enum class Request : uint8_t {
   kKeyDown = 1,       // KeyEvent
-  kShift = 2,         // bool down
+  kShift = 2,         // bool down; KeyEvent::physicalKey says which Shift (ShiftSide)
   kCapsLock = 3,
   kOtherModifier = 4,
   kDeactivate = 5,    // focus left: commit
@@ -68,22 +69,38 @@ enum class Request : uint8_t {
   // model changed it. A server without it never sets Reply::refine, so it is never asked.
   kRefine = 23,
   kScrollCandidates = 24,  // the wheel over the candidates: Message::row rows on, back when negative
+  kToggleKeyboard = 25,
+  kReview = 26, kFinishReview = 27,
+  kOpen = 28,  // the system opened (down) or closed the input method: Controller::setOpen
+  kReloadSpeech = 29,  // from the settings app: dictation, its model or its downloads changed, and the other models did not
 };
 
 // Where the windows go (Request::kPlace), in physical screen pixels.
 struct Place {
   bool anchored = false;   // false: the document gave no position; the windows stay or hide
   int32_t left = 0, top = 0, right = 0, bottom = 0;  // the composition's first line, or the caret
-  uint64_t window = 0;     // the app's top-level window, for its monitor's DPI
+  uint64_t window = 0;     // the app's window for the field; the server uses its root, for its monitor's DPI
   bool appDraws = false;   // the app draws the candidates itself (CandidateList): the window stays hidden
   uint64_t clicks = 0;     // the text service's window that takes clicks on the candidates (kClickMessage)
   bool scrolls = false;    // it takes the wheel too (kScrolled); absent from text services from before it
+  uint32_t reviewPanel = 0;  // Nonzero only for clicks on a specific review preview.
 };
 
-// Posted to Place::clicks: wParam the PanelHit kind, lParam its row (high word) and index (low word).
+// The server's window classes: the candidates (the name the IME requirements ask for), and the mode badge.
+// The text service mirrors them in apps whose windows sit above the desktop's (TextService/Mirror.h).
+constexpr const wchar_t* kCandidateClass = L"IME_Candidate_Window";
+constexpr const wchar_t* kBadgeClass = L"ProjectKeyModeBadge";
+
+// Posted to Place::clicks: wParam the PanelHit kind in the low byte and reviewPanel above it, lParam its row (high word) and index (low word).
 constexpr const wchar_t* kClickMessage = L"ProjectKeyCandidateClick";
 // kClickMessage's wParam for the wheel, with the rows in lParam; any other is a Metrics::PanelHit::Kind.
 constexpr unsigned kScrolled = 100;
+constexpr uint32_t NextReviewPanel(uint32_t current) {
+  return current >= 0xffffff ? 1 : current + 1;
+}
+constexpr uint32_t ClickParam(uint32_t kind, uint32_t panel) {
+  return (panel << 8) | kind;
+}
 
 // What the text service does with the document and windows, in order.
 enum class Op : uint8_t {
@@ -193,10 +210,11 @@ inline void WriteComposition(Writer& w, const Composition& c) {
 
 // After the composition's fields, in framed replies only, whose older readers skip what follows them.
 inline void WritePreedit(Writer& w, const Composition& c) {
-  if (c.typed.empty() && c.sentence.empty()) return;
+  if (c.typed.empty() && c.sentence.empty() && !c.pendingZhuyin) return;
   w.str(c.typed);
   w.u32(c.typedCaret);
   w.str(c.sentence);
+  if (c.pendingZhuyin) w.u32(c.pendingZhuyin);
 }
 
 inline Composition ReadComposition(Reader& r) {
@@ -210,6 +228,7 @@ inline Composition ReadComposition(Reader& r) {
     c.typed = r.str();
     c.typedCaret = r.u32();
     c.sentence = r.str();
+    if (r.more()) c.pendingZhuyin = r.u32();
   }
   return c;
 }
@@ -269,14 +288,22 @@ inline PanelContent ReadPanel(Reader& r) {
   return p;
 }
 
+// The Shift a kShift is from, by the Linux input codes the text service gives KeyEvent::physicalKey.
+constexpr uint8_t kLeftShiftCode = 42, kRightShiftCode = 54;
+inline ShiftKey ShiftSide(const KeyEvent& key) {
+  return key.physicalKey == kRightShiftCode ? ShiftKey::kRight : key.physicalKey == kLeftShiftCode ? ShiftKey::kLeft : ShiftKey::kEither;
+}
+
 struct Message {
   Request type = Request::kState;
   KeyEvent key;         // kKeyDown
-  bool down = false;    // kShift, kDictationKey, kToggleSimplified
+  bool down = false;    // kShift, kDictationKey, kToggleSimplified, kOpen
   std::string context;  // kKeyDown: text before the caret, for Tab in 英 and for a composition the key may start in 中
   int row = 0, index = 0;  // kClickCandidate; row: kScrollCandidates
   Place place;             // kPlace
   bool refines = false;    // as read: the text service asks kRefine after a reply with Reply::refine
+  bool reviewable = false;
+  bool pollsRefine = false;
   uint32_t version = kVersion;  // as read: the version the text service wrote it in
 };
 
@@ -303,7 +330,10 @@ inline std::string WriteMessage(const Message& m) {
   w.boolean(true);  // refines
   w.boolean(m.place.scrolls);
   w.boolean(m.key.emojiList);
-  if (m.key.physicalKey) w.u8(m.key.physicalKey);
+  if (m.key.physicalKey || m.reviewable || m.place.reviewPanel || m.pollsRefine) w.u8(m.key.physicalKey);
+  if (m.reviewable || m.place.reviewPanel || m.pollsRefine) w.boolean(m.reviewable);
+  if (m.place.reviewPanel || m.pollsRefine) w.u32(m.place.reviewPanel);
+  if (m.pollsRefine) w.boolean(true);
   return w.bytes();
 }
 
@@ -338,6 +368,9 @@ inline bool ReadMessage(const std::string& bytes, Message& m) {
   if (r.more()) m.place.scrolls = r.boolean();
   if (r.more()) m.key.emojiList = r.boolean();
   if (r.more()) m.key.physicalKey = r.u8();
+  if (r.more()) m.reviewable = r.boolean();
+  m.place.reviewPanel = r.more() ? r.u32() : 0;
+  if (r.more()) m.pollsRefine = r.boolean();
   return r.ok();
 }
 
@@ -367,6 +400,7 @@ struct Reply {
   bool refine = false;          // the sentence model has yet to read the composition: ask kRefine; likewise
   bool japanese = false;        // 日 mode (JapaneseModeActive), so the button shows あ; last, likewise
   std::vector<Operation> operations;
+  std::string reviewText, replacement;
 };
 
 // In `version`, the one the text service wrote its message in, or kVersion if newer.
@@ -413,6 +447,10 @@ inline std::string WriteReply(const Reply& reply, uint32_t version = kVersion) {
   w.boolean(reply.refine);
   w.boolean(reply.japanese);
   w.boolean(reply.widthOffered);
+  if (!reply.reviewText.empty() || !reply.replacement.empty()) {
+    w.str(reply.reviewText);
+    w.str(reply.replacement);
+  }
   return w.bytes();
 }
 
@@ -460,6 +498,7 @@ inline bool ReadReply(const std::string& bytes, Reply& reply) {
   if (r.more()) reply.refine = r.boolean();
   if (r.more()) reply.japanese = r.boolean();
   if (r.more()) reply.widthOffered = r.boolean();
+  if (r.more()) { reply.reviewText = r.str(); reply.replacement = r.str(); }
   for (Operation& o : reply.operations) o.panel.columns = reply.columns;
   return r.ok();
 }

@@ -13,7 +13,7 @@ $vc = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Auxiliary\B
 cmd /c "`"$($vc.FullName)`" >nul && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
 $obj = New-Item -ItemType Directory -Force "$Out\obj-projectkey"
 $core = "$Checkout\core\engine"
-$src = 'Composer', 'Reading', 'Bigram', 'CharModel', 'SentenceModel', 'PersonalModel', 'UserChoices', 'MixedWords', 'InputMacro' | ForEach-Object { "$core\$_.cpp" }
+$src = Get-ChildItem "$core\engines", "$core\model" -Recurse -Filter *.cpp | ForEach-Object FullName
 $mcb = Get-ChildItem "$Windows\build\obj\mcbopomofo\*.obj" | ForEach-Object FullName
 cl.exe /nologo /std:c++20 /utf-8 /EHsc /O2 /MT /permissive- /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN `
   "/I$Checkout\platforms\windows\compat" "/I$Windows\build\mcbopomofo\Source\Engine" "/I$core" `

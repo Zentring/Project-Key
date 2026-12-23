@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "Composer.h"
+#include "engines/Composer.h"
 
 class KeyOdds {
  public:

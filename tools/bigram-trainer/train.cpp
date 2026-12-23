@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "Bigram.h"
+#include "model/Bigram.h"
 #include "segment.h"
 
 int main(int argc, char** argv) {

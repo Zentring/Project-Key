@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.projectkey.Updater</string>
+  <key>CFBundleExecutable</key><string>ProjectKeyUpdater</string>
+  <key>CFBundleName</key><string>Project Key Updater</string>
+  <key>CFBundlePackageType</key><string>XPC!</string>
+  <key>XPCService</key><dict><key>RunLoopType</key><string>NSRunLoop</string></dict>
+  <key>SUFeedURL</key><string>https://github.com/KoukeNeko/Project-Key/releases/latest/download/appcast.xml</string>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUAllowsPackageUpdates</key><true/>
+  <key>SUEnableAutomaticChecks</key><false/>
+  <key>SUAllowsAutomaticUpdates</key><false/>
+</dict>
+</plist>

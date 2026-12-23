@@ -13,6 +13,15 @@ does the same for the shanjie adapter, and --chat-bin does it for an installed i
 Every system gets the same keys: the row's reading on the standard (Daqian) layout, the space bar for the first tone, no
 text before the caret, nothing chosen by hand. The test set must match the SHA-256 in its MANIFEST, so a run cannot use a
 set that changed after it was frozen. Output: <out.tsv> (id, output, ms = time in key calls) and <out.tsv>.json (what ran).
+
+mac, the secondary conditions (PROTOCOL.md 7.4): with --primary <the same system's primary-condition out.tsv>, a row whose
+input is the same as in that run (the same keys, no text before the caret) is not typed again and takes that run's output.
+With --probe N as well, N of the remaining rows are typed first; if every one comes out as in the primary run, the rest
+take its output too. The out.tsv then has a fourth column, typed (1 = typed in this run, 0 = taken from the primary run).
+
+mac, --commit-wait (PROTOCOL.md 7.4): after the commit key the driver waits until the text has not changed for this long,
+and on every tenth row for 500 ms as well. commit_wait_check in <out.tsv>.json has the number of rows checked and the ids
+of those whose text still changed; a system with any such row is typed again with --commit-wait 500.
 """
 import argparse
 import csv
@@ -20,6 +29,7 @@ import datetime
 import hashlib
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -75,6 +85,8 @@ def main():
     p.add_argument("system", choices=["projectkey", "shanjie", "zeroc", "mac"])
     p.add_argument("--source", help="mac: the input source id (imedrive --list)")
     p.add_argument("--key-delay", type=int, default=25, help="mac: milliseconds after each key")
+    p.add_argument("--commit-wait", type=int, default=200, help="mac: milliseconds the text has to stay unchanged after the commit key; "
+                   "every tenth row is checked against a wait of 500 (PROTOCOL.md section 7.4)")
     p.add_argument("testset", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--bin", type=Path, required=True, help="the driver; for mac, imedrive.app from mac/build.sh (or a bare imedrive binary)")
@@ -88,7 +100,12 @@ def main():
     p.add_argument("--python", type=Path)
     p.add_argument("--worker", type=Path)
     p.add_argument("--context", action="store_true", help="give each row its text_before as the text before the caret")
+    p.add_argument("--primary", type=Path, help="mac: this system's finished primary-condition out.tsv; rows with the same input take its output")
+    p.add_argument("--probe", type=int, default=0, help="mac, with --primary: type this many of the other rows first, and the rest only if one differs")
     a = p.parse_args()
+    a.bin = a.bin.resolve(strict=True)
+    if a.chat_bin:
+        a.chat_bin = a.chat_bin.resolve(strict=True)
 
     testset_sha = check_frozen(a.testset)
     with a.testset.open(encoding="utf-8", newline="") as f:
@@ -123,14 +140,14 @@ def main():
                 for i, o in zip(picked, got):
                     outputs[i] = o
     elif a.system == "mac":  # an installed macOS input method, typed into a text view by mac/imedrive
-        meta["source"] = a.source
+        meta["source"], meta["commit_wait_ms"] = a.source, a.commit_wait
         got = Path(str(a.out) + ".partial.tsv")  # imedrive resumes from the rows a stopped run left here
         got.parent.mkdir(parents=True, exist_ok=True)
         if a.chat_bin:
             meta["chat_binary"], meta["chat_binary_sha256"] = a.chat_bin.name, sha256(driver_exe(a.chat_bin))
         # A rerun resumes from the partial file only under the settings that wrote it: otherwise rows typed through another
         # driver, input source or context setting would be kept and recorded as this run's.
-        run_settings = {k: meta.get(k) for k in ("testset_sha256", "source", "context", "binary_sha256", "chat_binary_sha256")}
+        run_settings = {k: meta.get(k) for k in ("testset_sha256", "source", "context", "binary_sha256", "chat_binary_sha256", "commit_wait_ms")}
         settings_file = Path(str(a.out) + ".partial.json")
         if got.exists():
             if not settings_file.exists() or json.loads(settings_file.read_text(encoding="utf-8")) != run_settings:
@@ -142,28 +159,66 @@ def main():
         runs = [(a.bin, rows)] if not a.chat_bin else [(a.chat_bin, [r for r in rows if profile_of(r) == "chat"]),
                                                        (a.bin, [r for r in rows if profile_of(r) != "chat"])]
         typed_before = dict(zip((r["id"] for r in rows), before))
-        with tempfile.TemporaryDirectory() as tmp:
+        first, need = {}, [r["id"] for r in rows]  # the primary run's outputs, and the rows this run has to type
+        if a.primary:
+            was = json.loads(Path(str(a.primary) + ".json").read_text(encoding="utf-8"))
+            if was["context"] or any(was.get(k) != meta.get(k) for k in ("source", "binary_sha256", "chat_binary_sha256")):
+                sys.exit(f"{a.primary} is not a primary-condition run of this input source through these drivers")
+            check_frozen(a.testset.with_name(was["testset"]))
+            with a.testset.with_name(was["testset"]).open(encoding="utf-8", newline="") as f:
+                first_keys = {r["id"]: to_keys(r["zhuyin"]) for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)}
+            first = {x["id"]: x for x in csv.DictReader(a.primary.open(encoding="utf-8", newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)}
+            if set(first) != set(need) or set(first_keys) != set(need):
+                sys.exit(f"{a.primary} does not have the rows of {a.testset.name}")
+            need = [r["id"] for r in rows if typed_before[r["id"]] or to_keys(r["zhuyin"]) != first_keys[r["id"]]]
+            meta["primary"] = {"file": a.primary.name, "sha256": sha256(a.primary)}
+
+        def read_typed():
+            if not got.exists():
+                return {}
+            return {x["id"]: x for x in csv.DictReader(got.open(encoding="utf-8", newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)}
+
+        def type_rows(ids, tmp):
+            done = read_typed()
             for n, (driver, part) in enumerate(runs):
+                part = [r for r in part if r["id"] in ids and r["id"] not in done]
+                if not part:
+                    continue
                 keys = Path(tmp) / f"keys-{n}.tsv"
                 keys.write_text("".join(f"{r['id']}\t{typed_before[r['id']]}\t{to_keys(r['zhuyin'])}\n" for r in part), encoding="utf-8")
-                args = ["--source", a.source, "--rows", keys, "--out", got.resolve(), "--key-delay", str(a.key_delay)]
+                args = ["--source", a.source, "--rows", keys, "--out", got.resolve(), "--key-delay", str(a.key_delay), "--commit-wait", str(a.commit_wait)]
                 args += ["--context"] if a.context else []
                 if driver.suffix == ".app":
                     # imedrive.app (mac/build.sh), launched through LaunchServices so input methods see its bundle identifier;
                     # `open` does not pass imedrive's exit status on, so a stopped run shows up as missing rows below
-                    command = ["open", "-W", "-n", driver, "--args"] + args
+                    command = ["/usr/bin/open", "-W", "-n", driver, "--args"] + args
                 else:
                     command = [driver] + args
                 result = subprocess.run([str(c) for c in command])
                 if result.returncode:
                     sys.exit(f"imedrive exited {result.returncode}")
-        if not got.exists():
-            sys.exit(f"imedrive wrote no output ({got}); for imedrive.app check that the app started")
-        typed = {x["id"]: x for x in csv.DictReader(got.open(encoding="utf-8", newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)}
-        missing = [r["id"] for r in rows if r["id"] not in typed]
-        if missing:
-            sys.exit(f"imedrive left {len(missing)} rows untyped (first: {missing[0]}); rerun to resume")
-        outputs = [(typed[r["id"]]["output"], float(typed[r["id"]]["ms"])) for r in rows]
+            typed = read_typed()
+            missing = [r["id"] for r in rows if r["id"] in ids and r["id"] not in typed]
+            if missing:
+                sys.exit(f"imedrive left {len(missing)} rows untyped (first: {missing[0]}); rerun to resume"
+                         + ("" if typed else "; it wrote no output at all: for imedrive.app check that the app started"))
+            return typed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            if a.primary and 0 < a.probe < len(need):
+                probe = random.Random(20261208).sample(need, a.probe)
+                typed = type_rows(set(probe), tmp)
+                differ = sum(typed[i]["output"] != first[i]["output"] for i in probe)
+                meta["probe"] = {"rows": a.probe, "differing": differ}
+                if not differ:
+                    need = []
+            typed = type_rows(set(need), tmp)
+        # a row typed in this run keeps what was typed, also one a stopped run typed before the rows to type were narrowed
+        outputs = [(x["output"], float(x["ms"])) for x in (typed.get(r["id"]) or first[r["id"]] for r in rows)]
+        if a.primary:
+            meta["typed_rows"] = sum(r["id"] in typed for r in rows)
+        checked = [x for x in typed.values() if x.get("late")]  # imedrive's check on the commit wait
+        meta["commit_wait_check"] = {"rows": len(checked), "changed": [x["id"] for x in checked if x["late"] == "1"]}
     else:
         settings = Path(tempfile.mkdtemp())  # an empty folder: 0c's fresh-install settings
         meta["models"] = {"select/model.onnx": sha256(a.release / "models/select/model.onnx")}
@@ -174,15 +229,16 @@ def main():
         sys.exit(f"{len(outputs)} outputs for {len(rows)} rows")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("w", encoding="utf-8", newline="\n") as f:
-        f.write("id\toutput\tms\n")
+        f.write("id\toutput\tms" + ("\ttyped" if a.primary else "") + "\n")
         for r, (text, ms) in zip(rows, outputs):
-            assert "\t" not in text and "\n" not in text
-            f.write(f"{r['id']}\t{text}\t{ms:.3f}\n")
+            if not ("\t" not in text and "\n" not in text):
+                raise AssertionError("Failed check: '\\t' not in text and '\\n' not in text")
+            f.write(f"{r['id']}\t{text}\t{ms:.3f}" + (f"\t{int(r['id'] in typed)}" if a.primary else "") + "\n")
     meta["finished"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     meta["rows"] = len(rows)
     Path(str(a.out) + ".json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if a.system == "mac":
-        got.unlink()
+        got.unlink(missing_ok=True)  # no partial file when every row took the primary run's output
         settings_file.unlink()
     print(f"{a.system}: {len(rows)} rows -> {a.out}")
 

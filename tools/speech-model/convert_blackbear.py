@@ -1,11 +1,11 @@
-"""BlackBear-ASR (OpenFormosa, Apache-2.0) -> the two files of the speech model (core/engine/SpeechModel.h).
+"""BlackBear-ASR (OpenFormosa, Apache-2.0) -> the two files of the speech model (core/engine/speech/SpeechModel.h).
 
     python convert_blackbear.py <release folder> <blackbear-asr checkout> <llama.cpp checkout> <out folder>
 
 <release folder> is a download of huggingface.co/OpenFormosa/blackbear-asr; the checkout of github.com/OpenFormosa/blackbear-asr
 runs its instruction conditioner once per task here, so the engine never needs it. Writes:
   speech.gguf          Barbet, the language model, with its tokenizer (general.architecture "llama" only so that llama.cpp
-                       can load the tokenizer alone; the tensors are read by core/engine/BlackBear.cpp)
+                       can load the tokenizer alone; the tensors are read by core/engine/speech/BlackBear.cpp)
   speech-encoder.gguf  the acoustic encoder, the bridge into Barbet, and per task what the instruction adds to every block
 """
 import argparse, json, sys

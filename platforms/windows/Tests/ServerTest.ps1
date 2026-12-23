@@ -1,4 +1,4 @@
-# Talks to a running ProjectKeyServer over its pipe, as the text service does,
+﻿# Talks to a running ProjectKeyServer over its pipe, as the text service does,
 # and checks a typed sentence comes back as a composition and a commit.
 # Usage: Tests\ServerTest.ps1   (on a fresh server: stop the running one, start build\out\ProjectKeyServer.exe;
 # the server takes clearing the choices only from the settings app, so what an earlier
@@ -45,7 +45,7 @@ function Send([byte]$type, [byte]$key = 0, [string]$chars = '', [byte]$flags = 0
       }
     }
   }
-  $result.Refine = $reply.ToArray()[-2]  # Reply::refine, before Reply::japanese
+  $result.Refine = $reply.ToArray()[-3]  # Reply::refine, before Reply::japanese and Reply::widthOffered
   $result
 }
 

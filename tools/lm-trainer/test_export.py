@@ -5,7 +5,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-
 from export import MAGIC_V1, MAGIC_V2, convert_v1_to_v2, quantize_per_row_int8
 
 
@@ -40,11 +39,19 @@ def main():
         v1 = Path(tmp) / "v1.bin"
         v2 = Path(tmp) / "v2.bin"
         make_synthetic_v1(v1)
-        convert_v1_to_v2(v1, v2, flags=3)
+        try:
+            convert_v1_to_v2(v1, v2, flags=3)
+        except ValueError as error:
+            if "self_norm_logz" not in str(error):
+                raise
+        else:
+            raise AssertionError("Missing normalization constant accepted")
+        convert_v1_to_v2(v1, v2, flags=1)
         blob = v2.read_bytes()
         assert blob[:8] == MAGIC_V2
         vocab, layers, heads, embd, context, flags = struct.unpack_from("<6I", blob, 8)
-        assert (vocab, layers, heads, embd, context, flags) == (8, 1, 2, 4, 8, 3)
+        if (vocab, layers, heads, embd, context, flags) != (8, 1, 2, 4, 8, 1):
+            raise AssertionError("Unexpected converted header")
     print(f"test_export passed (max INT8 abs error = {max_err:.5f})")
 
 

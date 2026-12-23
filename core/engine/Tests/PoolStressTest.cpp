@@ -1,15 +1,13 @@
-// Stress test for the thread pool in SentenceModel.cpp (class Pool), which runs the sentence
-// model's matrix products. Usage: PoolStressTest [seconds, default 60] [spinning threads, default 0]
+// Stress test for the thread pool in model/ThreadPool.h (class Pool), which runs the sentence
+// model's matrix products. Usage: PoolStressTest [seconds, default 60] [spinning threads, default 0] [wide]
 //
 // Runs of random size back to back, with spinning threads taking cores from the pool's workers so
 // that one is late. A worker late from one call must take an index of the next call only with that
 // call's task, and every block must run exactly once: the test exits 1 when one ran twice or not
 // at all, and 3 when run() does not return for 10 seconds. The build script runs it for a few seconds.
-//
-// SentenceModel.cpp is included whole so that the test exercises the real Pool (it lives in an
-// anonymous namespace), not a copy of it.
 #undef NDEBUG
-#include "../SentenceModel.cpp"
+#include "model/SentenceModel.h"
+#include "model/ThreadPool.h"
 
 #include <chrono>
 #include <cstdio>
@@ -35,6 +33,9 @@ void burn(int rounds) {
 int main(int argc, char** argv) {
   int seconds = argc > 1 ? std::atoi(argv[1]) : 60;
   int spinners = argc > 2 ? std::atoi(argv[2]) : 0;
+  const bool wide = argc > 3 && std::string(argv[3]) == "wide";
+  ProjectKey::SentenceModel::SetWorkerStart(nullptr, wide);
+  const int threads = ProjectKey::Pool::Shared().maxThreads();
 
   std::atomic<uint64_t> calls{0}, repeated{0}, missed{0};
   std::atomic<bool> finished{false};
@@ -82,7 +83,24 @@ int main(int argc, char** argv) {
       ran[block]++;
       burn(work);
     };
-    ProjectKey::Pool::Shared().run(count, task);
+    if (random() % 2) {
+      ProjectKey::Pool::Shared().run(count, task);
+    } else {
+      // A burst (SentenceModel::run): stages in order, each chunk of each once, a stage begun only once the last is done.
+      const int stageCount = 1 + static_cast<int>(random() % 6);
+      ProjectKey::BurstStages stages(stageCount);
+      std::atomic<int> finished[8] = {};
+      ProjectKey::Pool::Shared().runBurst(1 + static_cast<int>(random() % threads), [&] {
+        for (int s = 0; s < stageCount; s++) {
+          stages.run(s, count, [&](int chunk) {
+            if (s > 0 && finished[s - 1].load() != count) missed++;  // started before the last stage was done
+            burn(work);
+            if (s == stageCount - 1) ran[chunk]++;
+            finished[s]++;
+          });
+        }
+      });
+    }
     for (int i = 0; i < count; i++) {
       int n = ran[i];
       if (n == 1) continue;
@@ -100,6 +118,40 @@ int main(int argc, char** argv) {
   finished = true;
   watchdog.join();
   for (std::thread& hog : hogs) hog.join();
+  // Concurrent callers must also serialize cleanly without clobbering task_/count_/done_.
+  if (!repeated && !missed) {
+    constexpr int kCallers = 4, kRounds = 200;
+    std::atomic<uint64_t> concurrentErrors{0};
+    std::vector<std::thread> callers;
+    for (int t = 0; t < kCallers; t++) {
+      callers.emplace_back([&, t] {
+        std::mt19937 localRand(9000 + t);
+        for (int r = 0; r < kRounds; r++) {
+          int count = 2 + static_cast<int>(localRand() % 30);
+          std::vector<std::atomic<int>> localRan(count);
+          for (auto& a : localRan) a.store(0, std::memory_order_relaxed);
+          if (t % 2) {
+            ProjectKey::BurstStages stages(1);
+            ProjectKey::Pool::Shared().runBurst(threads, [&] {
+              stages.run(0, count, [&](int chunk) { localRan[chunk].fetch_add(1, std::memory_order_relaxed); });
+            });
+          } else {
+            ProjectKey::Pool::Shared().run(count, [&](int idx) {
+              localRan[idx].fetch_add(1, std::memory_order_relaxed);
+            });
+          }
+          for (int i = 0; i < count; i++) {
+            if (localRan[i].load(std::memory_order_relaxed) != 1) concurrentErrors++;
+          }
+        }
+      });
+    }
+    for (std::thread& c : callers) c.join();
+    if (concurrentErrors) {
+      std::printf("pool: %llu concurrent-caller errors\n", static_cast<unsigned long long>(concurrentErrors.load()));
+      return 1;
+    }
+  }
   std::printf("pool: %llu calls in %d s with %d spinning threads: %llu blocks ran twice or more, %llu did not run\n",
               static_cast<unsigned long long>(calls.load()), seconds, spinners, static_cast<unsigned long long>(repeated.load()),
               static_cast<unsigned long long>(missed.load()));

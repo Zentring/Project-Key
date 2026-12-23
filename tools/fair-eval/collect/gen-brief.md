@@ -1,6 +1,6 @@
 # 生成類文字的撰寫指示
 
-第三批測試集（`PROTOCOL.md` 第 7 節）有 13 個分類找不到授權允許、又能確認發布日期的真人文字，改由語言模型撰寫。每個分類由三家廠商的模型（Anthropic Claude Opus 5.5、OpenAI GPT-6.2 Sol、Google Gemini 4 Neon）各寫 100 則，每個模型、每個分類各用一個獨立的工作階段：沒有對話紀錄，不讀取本儲存庫，也不上網。
+第三批測試集（`PROTOCOL.md` 第 7 節）有 13 個分類找不到授權允許、又能確認發布日期的真人文字，改由語言模型撰寫。12 月 14 日另增 `gazette` 與 `travel` 兩類：原訂的真實來源無法使用（`PROTOCOL.md` 第 7.1 節），改以相同方式撰寫。每個分類由三家廠商的模型（Anthropic Claude Opus 5.5、OpenAI GPT-6.2 Sol、Google Gemini 4 Neon）各寫 100 則，每個模型、每個分類各用一個獨立的工作階段：沒有對話紀錄，不讀取本儲存庫，也不上網。
 
 下面的指示原文照錄。`{register}`、`{description}`、`{lengths}`、`{out}` 依分類代入，各分類代入的文字列於其後的表。
 
@@ -42,10 +42,12 @@ Output: write the pieces to {out}/{register}.txt, UTF-8 without BOM, one piece p
 | `service` | 客服與工作訊息 | 短 | Customer service and workplace messages: customers' enquiries and complaints and the replies to them, order, delivery and refund notices, appointment reminders, work e-mails, meeting notices, leave requests, handover notes and announcements to staff. |
 | `prose` | 文學散文 | 長 | Literary prose: passages of essays, short stories and novels, including narration, description, dialogue and inner thought, across genres such as memoir, travel writing, romance, mystery and fantasy. |
 | `verse` | 歌詞與詩 | 短 | Song lyrics and modern poems, each piece one verse or stanza with its lines joined by ，: ballads, rock, folk, rap, children's songs and free verse. |
+| `gazette` | 法規公文 | 長 | Official regulatory and administrative writing as published in Taiwan's government gazettes and sent as official documents: announcements of new and amended regulations, explanatory notes on amended articles, administrative orders and rules, public notices (公告) of agencies, notices of hearings and previews of draft regulations, and official letters (公文) between agencies and to the public. Agencies are named by kind (本部、本署、縣政府) or by invented names. |
+| `travel` | 地理旅遊 | 長 | Travel and place writing about Taiwan: tourism bureaus' and organisers' descriptions of festivals, events and exhibitions, introductions to scenic spots, trails, old streets, museums, hot springs, islands and night markets, suggested itineraries, transport, opening-hours and ticket information, and travel guide entries. Place names are real or invented, written in Han characters. |
 
 ## 撰寫紀錄
 
-2026 年 12 月 13 日執行，共 39 個工作階段，每個只收到上面代入後的指示全文。
+十三個分類於 2026 年 12 月 13 日執行，共 39 個工作階段，每個只收到上面代入後的指示全文。
 
 | 模型 | 型號 | 各分類行數 |
 |---|---|---|
@@ -57,3 +59,5 @@ Output: write the pieces to {out}/{register}.txt, UTF-8 without BOM, one piece p
 - Opus 的財經商業只有 98 則，且最長 55 個漢字，沒有指示要求的 71–110 字一段。照實收錄，不重寫。
 - 法律類先以「讀取指示檔並照做」的方式試派過一次：GPT 要求確認而未動筆，Opus 與 Gemini 的工作階段在寫出任何檔案之前取消。三個模型隨後都改為直接收指示全文，上表是這一次的結果。
 - `collect/written.py` 把三個模型的文字依分類合併成 `make_testset.py` 讀取的檔案，每則的來源記為 `written:<模型>:<分類>:<行號>`，不增刪也不改動文字。
+
+`gazette` 與 `travel` 於 2026 年 12 月 14 日執行，共 6 個工作階段，指示與型號同上。三個模型兩類各寫 100 則，共 600 則，全部只含指示允許的字元，分類內沒有重複的句子。Opus 的 `travel` 有一則 111 個漢字，超出指示的 110 字上限；照實收錄，不重寫。

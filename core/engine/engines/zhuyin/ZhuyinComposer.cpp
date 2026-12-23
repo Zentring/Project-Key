@@ -1,0 +1,1479 @@
+#include "engines/zhuyin/ZhuyinComposer.h"
+
+#include <algorithm>
+#include <cctype>
+#include <unordered_set>
+
+#include "engines/zhuyin/Domains.h"
+#include "engines/zhuyin/ZhuyinModel.h"
+#include "common/FileReads.h"
+#include "common/Utf8.h"
+
+namespace ProjectKey {
+
+using Formosa::Gramambular2::ReadingGrid;
+using Formosa::Mandarin::BopomofoKeyboardLayout;
+using Formosa::Mandarin::BopomofoReadingBuffer;
+using Formosa::Mandarin::BopomofoSyllable;
+
+namespace {
+
+constexpr std::string_view kClauseEnds = "，。？！、；,.?!;";
+
+struct KeepMemo {
+  explicit KeepMemo(bool& flag) : flag_(flag), was_(flag) { flag_ = true; }
+  ~KeepMemo() { flag_ = was_; }
+  bool& flag_;
+  bool was_;
+};
+
+}  // namespace
+
+ZhuyinComposer::ZhuyinComposer(std::shared_ptr<Lexicon> lm, std::shared_ptr<const Bigram> bigram,
+                               std::shared_ptr<McBopomofo::UserOverrideModel> userModel,
+                               double contextWeight, double trigramWeight,
+                               std::shared_ptr<const CharModel> chars, double charWeight,
+                               std::shared_ptr<const PersonalModel> personal,
+                               bool abbreviated, bool omitTones, bool fuzzy,
+                               const BopomofoKeyboardLayout* layout)
+    : GridComposer(lm, std::make_shared<ZhuyinModel>(lm, abbreviated, fuzzy),
+                   bigram && bigram->isLoaded() ? bigram : nullptr, userModel, contextWeight, trigramWeight,
+                   bigram && bigram->isLoaded() && chars && chars->isLoaded() ? chars : nullptr, charWeight,
+                   personal),
+      chars_(bigram_ && chars && chars->isLoaded() ? chars : nullptr),
+      refiner_(decoder_.newRefiner()),
+      abbreviated_(abbreviated),
+      omitTones_(omitTones),
+      fuzzy_(fuzzy),
+      reading_(layout) {}
+
+IComposer::KeyResult ZhuyinComposer::typeReadingKey(char key, bool singleSyllable) {
+  KeepMemo keep(keepMemo_);
+  if (startsNumber(key)) {
+    undoableChoices_.clear();
+    runnerUps_.clear();
+    insertNumberKey(key);
+    walk();
+    return KeyResult::kHandled;
+  }
+  if (!reading_.isValidKey(key)) return KeyResult::kInvalid;
+  undoableChoices_.clear();
+  bool shown = readingShown_;
+  bool mixed = !singleSyllable && mixedActive();
+  // A digit typed into a number, or after one Backspace shortened, goes on with it even where the digits now spell Zhuyin.
+  size_t at = grid_.cursor();
+  bool insideNumber = mixed && pendingKeys_.empty() && isNumberSlot(at);
+  // Anything typed between two digits leaves both as they are: 1|8 with 你 is 1你8.
+  if (insideNumber && isNumberSlot(at + 1)) keepNumber(at);
+  if (insideNumber && IsNumberKey(key) && meta_[at - 1].overwritten && insertNumberKey(key, /*kept=*/true)) {
+    runnerUps_.clear();
+    walk();
+    return KeyResult::kHandled;
+  }
+  if ((readingShown_ || !abbreviated_) && !reading_.isEmpty() && startsSyllable(key)) {
+    if (singleSyllable) return KeyResult::kInvalid;
+    if (!readingShown_) showReading(/*ending=*/true);
+    if (readingShown_ && grid_.cursor() > 0) {
+      meta_[grid_.cursor() - 1] = SlotMeta{pendingKeys_, false, pendingOverwritten_, false, false, {}};
+    }
+    shown = shown || readingShown_;
+    endReading();
+  }
+  BopomofoReadingBuffer untoned = reading_;
+  hideReading();
+  bool toneFirst = untoned.isEmpty() && isToneKey(key);
+  reading_.combineKey(key);
+  if (reading_.hasToneMarker() && !reading_.hasToneMarkerOnly()) {
+    std::string sylKeys = pendingKeys_ + key;
+    bool sylOver = pendingOverwritten_ || toneFirst;
+    KeyResult res = insertPendingSyllable(untoned, sylKeys, sylOver, /*deferWalk=*/mixed);
+    if (res == KeyResult::kHandled) {
+      pendingKeys_.clear();
+      pendingOverwritten_ = false;
+      pendingSoftSpace_ = false;
+      if (mixed) reparseActiveRun(/*forceWalk=*/true);
+      return KeyResult::kHandled;
+    }
+    if (mixed && (std::isalnum(static_cast<unsigned char>(key)) || IsNumberKey(key))) {
+      std::string sylKeys = pendingKeys_ + key;
+      bool canRecover = untoned.hasToneMarkerOnly() ||
+                        (mixedConfig_.mixedWords &&
+                         (mixedConfig_.mixedWords->hasPrefix(sylKeys) ||
+                          mixedConfig_.mixedWords->officialCase(sylKeys)));
+      bool hasMixedPrefixTail = false;
+      if (!canRecover && mixedConfig_.mixedWords) {
+        size_t cursor = grid_.cursor();
+        size_t runStart = cursor;
+        while (runStart > 0 && !meta_[runStart - 1].locked && !meta_[runStart - 1].rawKeys.empty()) runStart--;
+        std::string runPlusKey;
+        for (size_t s = runStart; s < cursor; s++) runPlusKey += meta_[s].rawKeys;
+        runPlusKey += sylKeys;
+        for (size_t i = 0; i < runPlusKey.size() && !hasMixedPrefixTail; i++) {
+          if (i > 0 && runPlusKey[i - 1] != ' ' && !isToneKey(runPlusKey[i - 1])) continue;
+          for (size_t split = i + 1; split < runPlusKey.size() && !hasMixedPrefixTail; split++) {
+            if (!std::isalnum(static_cast<unsigned char>(runPlusKey[split - 1]))) break;
+            if (!mixedConfig_.mixedWords->hasPrefix(runPlusKey.substr(i, split - i))) continue;
+            std::string tail = runPlusKey.substr(split);
+            for (size_t ts = 0; ts < tail.size(); ts++) {
+              if (tail.size() - ts <= 4 && isSyllableKeys(tail.substr(ts))) {
+                hasMixedPrefixTail = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      bool reordered = endsReordered(activeRunKeys() + sylKeys);
+      bool corrects = !abbreviated_ && !omitTones_;  // the run may end in a syllable a key corrected
+      if (canRecover || hasMixedPrefixTail || reordered || corrects || IsNumberKey(key)) {
+        std::string savedPending = pendingKeys_;
+        bool savedOver = pendingOverwritten_;
+        bool savedSoft = pendingSoftSpace_;
+        pendingKeys_ += key;
+        pendingOverwritten_ = true;
+        reparseActiveRun(/*forceWalk=*/true);
+        bool matchedMixed = !meta_.empty() && grid_.cursor() > 0 && meta_[grid_.cursor() - 1].isMixed;
+        bool matchedPrefix = mixedConfig_.mixedWords && mixedConfig_.mixedWords->hasPrefix(pendingKeys_);
+        if (matchedMixed || matchedPrefix || hasMixedPrefixTail || reordered || endsToned() || isNumberSlot(grid_.cursor())) {
+          return KeyResult::kHandled;
+        }
+        reading_ = untoned;
+        pendingKeys_ = std::move(savedPending);
+        pendingOverwritten_ = savedOver;
+        pendingSoftSpace_ = savedSoft;
+        reparseActiveRun(/*forceWalk=*/true);
+      }
+    }
+    return KeyResult::kInvalid;
+  }
+  if (ComponentCount(reading_.syllable()) <= ComponentCount(untoned.syllable()) || toneFirst ||
+      reading_.hasToneMarkerOnly()) {
+    pendingOverwritten_ = true;
+  }
+  pendingKeys_ += key;
+  showReading();
+  if (mixed) {
+    reparseActiveRun(/*forceWalk=*/shown || readingShown_);
+  } else if (shown || readingShown_) {
+    walk();
+  }
+  return KeyResult::kHandled;
+}
+
+IComposer::KeyResult ZhuyinComposer::completeWithFirstTone() {
+  KeepMemo keep(keepMemo_);
+  if (reading_.isEmpty()) {
+    if (isNumberSlot(grid_.cursor()) && (meta_[grid_.cursor() - 1].overwritten || !numberSpells(' '))) return KeyResult::kInvalid;
+    // A reordered syllable takes at most three symbols. Do not reinterpret just the end of a word.
+    if (trailingPureEnglish() && grid_.cursor() == meta_.size() &&
+        (meta_.back().mixed.rawKeys.size() > 3 || meta_.back().mixed.rawKeys.find('-') != std::string::npos))
+      return KeyResult::kInvalid;
+    // Symbols an English word took, which the first tone makes a syllable of out of order.
+    if (!mixedActive() || !pendingKeys_.empty() || !endsReordered(activeRunKeys() + ' ')) return KeyResult::kInvalid;
+    pendingKeys_ = " ";
+    pendingOverwritten_ = false;
+    reparseActiveRun(/*forceWalk=*/true);
+    return KeyResult::kHandled;
+  }
+  BopomofoReadingBuffer untoned = reading_;
+  hideReading();
+  std::string sylKeys = pendingKeys_ + ' ';
+  bool sylOver = pendingOverwritten_;
+  bool mixed = mixedActive();
+  KeyResult res = insertPendingSyllable(untoned, sylKeys, sylOver, /*deferWalk=*/mixed);
+  if (res == KeyResult::kHandled) {
+    pendingKeys_.clear();
+    pendingOverwritten_ = false;
+    pendingSoftSpace_ = false;
+    if (mixed) reparseActiveRun(/*forceWalk=*/true);
+  } else if (mixed && !abbreviated_ && !omitTones_) {
+    // English took the symbols a key then corrected: the run read again may end in that syllable.
+    std::string pending = pendingKeys_;
+    bool over = pendingOverwritten_, soft = pendingSoftSpace_;
+    pendingKeys_ += ' ';
+    reparseActiveRun(/*forceWalk=*/true);
+    if (endsToned()) return KeyResult::kHandled;
+    reading_ = untoned;
+    pendingKeys_ = std::move(pending);
+    pendingOverwritten_ = over;
+    pendingSoftSpace_ = soft;
+    reparseActiveRun(/*forceWalk=*/true);
+  }
+  return res;
+}
+
+// What each key leaves the composition as is read only by the next one, never by the walk: walking once after the
+// last gives the same words.
+bool ZhuyinComposer::typeKeys(const std::string& keys) {
+  deferWalks_ = true;
+  bool valid = IComposer::typeKeys(keys);
+  deferWalks_ = false;
+  if (std::exchange(walkDeferred_, false)) walk();
+  return valid;
+}
+
+// After reparseActiveRun, whether the run ends in a toned Zhuyin syllable, nothing left open.
+bool ZhuyinComposer::endsToned() const {
+  size_t cursor = grid_.cursor();
+  return reading_.isEmpty() && pendingKeys_.empty() && cursor > 0 && !meta_[cursor - 1].isMixed &&
+         meta_[cursor - 1].toned;
+}
+
+IComposer::KeyResult ZhuyinComposer::insertPendingSyllable(const BopomofoReadingBuffer& untoned,
+                                                           const std::string& sylKeys, bool sylOverwritten,
+                                                           bool deferWalk) {
+  std::string syllable = reading_.composedString();
+  if (joinPrevious(reading_.syllable(), sylKeys, sylOverwritten)) {
+    reading_.clear();
+    if (!deferWalk) walk();
+    return KeyResult::kHandled;
+  }
+  reading_.clear();
+  SlotMeta meta{sylKeys, true, sylOverwritten, false, false, {}};
+  bool inserted = insertReading(syllable, "", meta);
+  if (!inserted && syllable.ends_with("ˊ")) {
+    std::string tone3 = std::string(Reading::StripTone(syllable)) + "ˇ";
+    inserted = insertReading(tone3, "", meta);
+  }
+  if (!inserted && syllable.ends_with("˙") && grid_.cursor() > 0) {
+    std::string anyBase = std::string(Reading::StripTone(syllable)) + kAnyTone;
+    meta.toned = false;
+    inserted = insertReading(anyBase, "", meta);
+  }
+  if (!inserted) {
+    reading_ = untoned;
+    showReading();
+    if (!readingShown_ && abbreviated_) reading_.clear();
+  }
+  if (!inserted || !deferWalk) walk();
+  return inserted ? KeyResult::kHandled : KeyResult::kInvalid;
+}
+
+bool ZhuyinComposer::joinPrevious(const BopomofoSyllable& toned, const std::string& sylKeys, bool sylOverwritten) {
+  if (abbreviated_) return false;
+  auto hasWord = [this](const std::string& reading) {
+    for (const auto& unigram : dictionary_->getUnigrams(reading)) {
+      if (unigram.value() != reading) return true;
+    }
+    return false;
+  };
+  const std::vector<std::string>& readings = grid_.readings();
+  size_t cursor = grid_.cursor();
+  for (size_t count = std::min<size_t>(2, cursor); count > 0; count--) {
+    BopomofoSyllable joined = toned;
+    std::string typed = toned.composedString();
+    bool fits = true;
+    for (size_t i = cursor; fits && i > cursor - count; i--) {
+      const std::string& previous = readings[i - 1];
+      fits = previous.size() > 1 && previous.back() == kAnyTone && previous[0] != '_' &&
+             previous.find(kSeparator) == std::string::npos && !meta_[i - 1].locked;
+      if (!fits) break;
+      BopomofoSyllable symbols = BopomofoSyllable::FromComposedString(previous.substr(0, previous.size() - 1));
+      fits = !(symbols.hasConsonant() && joined.hasConsonant()) &&
+             !(symbols.hasMiddleVowel() && joined.hasMiddleVowel()) &&
+             !(symbols.hasVowel() && joined.hasVowel());
+      joined = symbols + joined;
+      typed = previous + kSeparator + typed;
+    }
+    if (!fits || (omitTones_ && hasWord(typed)) || !hasWord(joined.composedString())) continue;
+    std::string mergedKeys;
+    bool anyOverwritten = sylOverwritten;
+    for (size_t i = cursor - count; i < cursor; i++) {
+      mergedKeys += meta_[i].rawKeys;
+      anyOverwritten = anyOverwritten || meta_[i].overwritten;
+    }
+    if (mixedActive() && mixedConfig_.mixedWords) {
+      for (size_t i = cursor - count; i < cursor; i++) {
+        if (!meta_[i].toned && mixedConfig_.mixedWords->hasPrefix(meta_[i].rawKeys)) {
+          anyOverwritten = true;
+          break;
+        }
+      }
+    }
+    mergedKeys += sylKeys;
+    for (size_t i = 0; i < count; i++) deleteReadingBeforeCursor();
+    return insertReading(joined.composedString(), "", SlotMeta{mergedKeys, true, anyOverwritten, false, false, {}});
+  }
+  return false;
+}
+
+bool ZhuyinComposer::startsSyllable(char key) const {
+  if (!abbreviated_ && !dictionary_->hasUnigrams(reading_.syllable().composedString() + kAnyTone)) return false;
+  const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
+  BopomofoSyllable open = reading_.syllable();
+  BopomofoSyllable joined = layout->syllableFromKeySequence(layout->keySequenceFromSyllable(open) + key);
+  if (joined.hasToneMarker()) return false;
+  // A key that spells one syllable in order with the keys before it continues that syllable, whatever it
+  // reads alone (許氏's n is ㄋ or ㄣ and e ㄧ or ㄝ: ne is ㄋㄧ, not ㄣ then ㄧ).
+  if (layout->keySequenceFromSyllable(joined) == layout->keySequenceFromSyllable(open) + key &&
+      dictionary_->hasUnigrams(joined.composedString() + kAnyTone)) {
+    return false;
+  }
+  BopomofoSyllable typed = layout->syllableFromKeySequence(std::string(1, key));
+  auto lastPlace = [](const BopomofoSyllable& s) { return s.hasVowel() ? 3 : s.hasMiddleVowel() ? 2 : s.hasConsonant() ? 1 : 0; };
+  if (!abbreviated_ && !omitTones_ && lastPlace(typed) == lastPlace(open)) return false;
+  if (lastPlace(typed) <= lastPlace(open)) return true;
+  return !dictionary_->hasUnigrams(joined.composedString() + kAnyTone);
+}
+
+void ZhuyinComposer::showReading(bool ending) {
+  bool early = abbreviated_ || openWord_ || ending;
+  if (reading_.hasToneMarker() || !early) return;
+  std::string reading;
+  if (!reading_.syllable().isEmpty()) {
+    reading = reading_.composedString() + kAnyTone;
+  }
+  readingShown_ = !reading.empty() && dictionary_->hasUnigrams(reading) && insertReading(reading);
+}
+
+bool ZhuyinComposer::insertReading(const std::string& reading, const std::string& letters) {
+  return insertReading(reading, letters, SlotMeta{});
+}
+
+bool ZhuyinComposer::insertReading(const std::string& reading, const std::string& letters, SlotMeta meta) {
+  size_t at = grid_.cursor();
+  if (!grid_.insertReading(reading)) return false;
+  typed_.insert(typed_.begin() + static_cast<std::ptrdiff_t>(at), letters);
+  meta_.insert(meta_.begin() + static_cast<std::ptrdiff_t>(at), std::move(meta));
+  return true;
+}
+
+void ZhuyinComposer::clearMixedSlotDisplay(size_t index) {
+  if (index >= grid_.readings().size()) return;
+  const std::string& reading = grid_.readings()[index];
+  if (IsMixedReading(reading)) static_cast<ZhuyinModel&>(*dictionary_).eraseMixedDisplay(reading);
+}
+
+void ZhuyinComposer::deleteReadingBeforeCursor() {
+  size_t at = grid_.cursor();
+  if (at > 0) clearMixedSlotDisplay(at - 1);
+  if (!grid_.deleteReadingBeforeCursor()) return;
+  typed_.erase(typed_.begin() + static_cast<std::ptrdiff_t>(at - 1));
+  meta_.erase(meta_.begin() + static_cast<std::ptrdiff_t>(at - 1));
+}
+
+bool ZhuyinComposer::deleteReadingAfterCursor() {
+  size_t at = grid_.cursor();
+  clearMixedSlotDisplay(at);
+  if (!grid_.deleteReadingAfterCursor()) return false;
+  typed_.erase(typed_.begin() + static_cast<std::ptrdiff_t>(at));
+  meta_.erase(meta_.begin() + static_cast<std::ptrdiff_t>(at));
+  return true;
+}
+
+void ZhuyinComposer::hideReading() {
+  if (readingShown_) deleteReadingBeforeCursor();
+  readingShown_ = false;
+}
+
+void ZhuyinComposer::endReading() {
+  readingShown_ = false;
+  reading_.clear();
+  pendingKeys_.clear();
+  pendingOverwritten_ = false;
+  pendingSoftSpace_ = false;
+}
+
+// Whether the slot before `cursor` is a digit or the point of a number still being typed.
+bool ZhuyinComposer::isNumberSlot(size_t cursor) const {
+  if (cursor == 0 || cursor > meta_.size()) return false;
+  const SlotMeta& slot = meta_[cursor - 1];
+  return !slot.locked && slot.rawKeys.size() == 1 && grid_.readings()[cursor - 1] == kLiteral + slot.rawKeys &&
+         IsNumberKey(slot.rawKeys[0]);
+}
+
+// Whether the tone makes the number before the cursor syllables, the last out of order (81 then 7: 吧; 05401 then Space: 站搬).
+bool ZhuyinComposer::numberSpells(char tone) const {
+  std::string keys(1, tone);
+  for (size_t at = grid_.cursor(); isNumberSlot(at); at--) keys.insert(0, meta_[at - 1].rawKeys);
+  std::vector<bool> reaches(keys.size() + 1);
+  reaches[0] = true;
+  for (size_t end = 2; end <= keys.size(); end++) {
+    if (keys[end - 1] != ' ' && !isToneKey(keys[end - 1])) continue;
+    for (size_t start = end >= 4 ? end - 4 : 0; start + 2 <= end && !reaches[end]; start++) {
+      reaches[end] = reaches[start] && (!reorderedReading(std::string_view(keys).substr(start, end - start - 1), keys[end - 1]).empty() ||
+                                        (end < keys.size() && isSyllableKeys(keys.substr(start, end - start))));
+    }
+  }
+  return reaches.back();
+}
+
+// `kept`, the slot's overwritten: a digit the user edited the number to.
+bool ZhuyinComposer::insertNumberKey(char key, bool kept) {
+  std::string typed(1, key);
+  return insertReading(kLiteral + typed, "", SlotMeta{typed, true, kept, false, false, {}});
+}
+
+// Keeps the digits on both sides of the cursor as the number the user edited, though they may spell Zhuyin.
+void ZhuyinComposer::keepNumber(size_t cursor) {
+  for (size_t at = cursor; isNumberSlot(at); at--) meta_[at - 1].overwritten = true;
+  for (size_t at = cursor + 1; isNumberSlot(at); at++) meta_[at - 1].overwritten = true;
+}
+
+// The number a syllable's first keys are too and the word the others make: 10 and 億 for 變 typed 10u4, out of order.
+std::optional<std::pair<std::string, GridComposer::Candidate>> ZhuyinComposer::numberOffer(size_t at) const {
+  if (!mixedConfig_.englishEnabled || at >= meta_.size() || meta_[at].isMixed) return std::nullopt;
+  const std::string& keys = meta_[at].rawKeys;
+  size_t digits = keys.find_first_not_of("0123456789");
+  if (digits == std::string::npos || digits < 2) return std::nullopt;
+  std::string reading = decodeSyllableReading(keys.substr(digits));
+  if (reading.empty()) return std::nullopt;
+  std::string word = decodeSyllableWord(keys.substr(digits));
+  // After a number ㄧˋ is 億, which its other words come before, unless the user excluded it.
+  if (reading == "ㄧˋ") {
+    for (const auto& unigram : dictionary_->getUnigrams(reading)) {
+      if (unigram.value() == "億") word = "億";
+    }
+  }
+  if (word.empty()) return std::nullopt;
+  return std::pair{keys.substr(0, digits), Candidate(reading, word, word)};
+}
+
+// A digit that is no Zhuyin key where the point is one (倚天's 5 and 6, whose point is ㄔ): sent by itself, the number
+// it begins could not go on.
+bool ZhuyinComposer::startsNumber(char key) const {
+  return isEmpty() && mixedActive() && IsNumberKey(key) && !reading_.isValidKey(key) && reading_.isValidKey('.');
+}
+
+// A digit that is no Zhuyin key (倚天's 5 and 6), where it makes the keys before it a number.
+bool ZhuyinComposer::continueNumber(char key) {
+  if (key == '.' || !IsNumberKey(key) || !mixedActive() || isEmpty() ||
+      !std::all_of(pendingKeys_.begin(), pendingKeys_.end(), IsNumberKey)) return false;
+  // Reading the run again rewrites its slots, so a key that makes no number needs them all back.
+  auto grid = grid_;
+  auto typed = typed_;
+  auto meta = meta_;
+  auto runnerUps = runnerUps_;
+  BopomofoReadingBuffer reading = reading_;
+  std::string pending = pendingKeys_;
+  bool over = pendingOverwritten_, soft = pendingSoftSpace_, shown = readingShown_;
+  pendingKeys_ += key;
+  reparseActiveRun(/*forceWalk=*/true);
+  if (pendingKeys_.empty() && isNumberSlot(grid_.cursor())) return true;
+  grid_ = std::move(grid);
+  typed_ = std::move(typed);
+  meta_ = std::move(meta);
+  for (size_t i = 0; i < meta_.size(); i++) {
+    if (meta_[i].isMixed) static_cast<ZhuyinModel&>(*dictionary_).setMixedDisplay(grid_.readings()[i], meta_[i].mixed.display);
+  }
+  runnerUps_ = std::move(runnerUps);
+  reading_ = reading;
+  pendingKeys_ = std::move(pending);
+  pendingOverwritten_ = over;
+  pendingSoftSpace_ = soft;
+  readingShown_ = shown;
+  walk();
+  return false;
+}
+
+// What ends the composition or the sentence makes digits left as a syllable without its tone a number: 20 is ㄉㄢ.
+// Before a symbol a lone digit is one too (8:30), where Return leaves it ㄚ; what ends a clause follows 啊 rather than 8.
+void ZhuyinComposer::finishNumber(std::string_view symbol) {
+  auto pendingDigits = [this] {
+    return !pendingKeys_.empty() && std::all_of(pendingKeys_.begin(), pendingKeys_.end(), IsNumberKey);
+  };
+  if (!mixedActive() || !pendingDigits()) return;
+  bool toneless = abbreviated_ || omitTones_;
+  size_t at = grid_.cursor() - (readingShown_ ? 1 : 0);
+  bool beforeNumber = !toneless && pendingKeys_.size() == 1 && pendingKeys_[0] != '.' && isNumberSlot(grid_.cursor() + 1);  // 1 typed before 2026
+  if (!beforeNumber) {
+    // One key is no number of its own: reading ba and 0 again would only change the ba.
+    const std::string before = at > 0 ? meta_[at - 1].rawKeys : std::string();
+    if (!toneless && (pendingKeys_.size() > 1 || (!before.empty() && before.back() != '.' && std::all_of(before.begin(), before.end(), IsNumberKey)))) {
+      reparseActiveRun(/*forceWalk=*/true, /*ending=*/true);
+    }
+    if (symbol.empty() || !mixedConfig_.englishEnabled || !pendingDigits() || pendingKeys_[0] == '.') return;
+    // Without tones the key may be a word (簡拼's 1 is 不); a key that is none would be dropped.
+    bool word = readingShown_ || (!reading_.hasToneMarker() && dictionary_->hasUnigrams(reading_.composedString() + kAnyTone));
+    if (word && (toneless || pendingKeys_.size() > 1 || kClauseEnds.find(symbol) != std::string_view::npos)) return;
+  }
+  std::string digits = pendingKeys_;
+  hideReading();
+  endReading();
+  for (char digit : digits) insertNumberKey(digit, /*kept=*/true);
+  if (beforeNumber) keepNumber(grid_.cursor());
+  runnerUps_.clear();
+  walk();
+}
+
+void ZhuyinComposer::showSymbols() {
+  finishNumber();
+  // Return after a completed phrase can finish an acronym that also spells
+  // an untoned syllable. Space and tone keys still finish the syllable.
+  if (mixedConfig_.englishEnabled && mixedConfig_.mixedWords && !abbreviated_ && !omitTones_ &&
+      grid_.cursor() == grid_.length() && grid_.length() > (readingShown_ ? 1u : 0u) &&
+      pendingKeys_.size() >= 2 && !pendingOverwritten_) {
+    auto word = mixedConfig_.mixedWords->officialCase(pendingKeys_);
+    if (word && word->find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos &&
+        lm_->hasUnigrams(kLiteral + *word)) {
+      clearPendingReading();
+      insertLiteral(*word);
+      return;
+    }
+  }
+  if (!readingShown_) return;
+  hideReading();
+  walk();
+}
+
+void ZhuyinComposer::setCursor(size_t cursor) {
+  endReading();
+  runnerUps_.clear();
+  grid_.setCursor(std::min(cursor, grid_.length()));
+}
+
+void ZhuyinComposer::clearPendingReading() {
+  if (reading_.isEmpty() && pendingKeys_.empty()) return;
+  bool shown = readingShown_;
+  hideReading();
+  endReading();
+  runnerUps_.clear();
+  if (shown) walk();
+}
+
+void ZhuyinComposer::endOpenSyllable() {
+  finishNumber();
+  if (readingShown_ || reading_.isEmpty()) return;
+  showReading(/*ending=*/true);
+  if (!readingShown_) return;
+  if (grid_.cursor() > 0) {
+    meta_[grid_.cursor() - 1] = SlotMeta{pendingKeys_, false, pendingOverwritten_, false, false, {}};
+  }
+  endReading();
+  walk();
+}
+
+std::string ZhuyinComposer::punctuationReading(char key, bool control) const {
+  if (control && key != '?' && key != ':') {
+    std::string reading = "_ctrl_punctuation_" + std::string(1, key);
+    return lm_->hasUnigrams(reading) ? reading : "";
+  }
+  for (const std::string& prefix : {"_punctuation_" + reading_.keyboardLayout()->name() + "_", std::string("_punctuation_")}) {
+    if (lm_->hasUnigrams(prefix + std::string(1, key))) return prefix + std::string(1, key);
+  }
+  return "";
+}
+
+bool ZhuyinComposer::insertPunctuation(char key, bool control) {
+  std::string reading = punctuationReading(key, control);
+  return !reading.empty() && insertSymbols(reading);
+}
+
+bool ZhuyinComposer::insertLiteral(const std::string& text) { return insertSymbols(kLiteral + text); }
+
+bool ZhuyinComposer::insertSymbols(const std::string& reading, const std::string& letters) {
+  if (!lm_->hasUnigrams(reading)) return false;
+  finishNumber(lm_->getUnigrams(reading).front().value());
+  if (!readingShown_) showReading(/*ending=*/true);
+  if (readingShown_ && grid_.cursor() > 0) {
+    meta_[grid_.cursor() - 1] = SlotMeta{pendingKeys_, false, pendingOverwritten_, false, false, {}};
+  }
+  endReading();
+  insertReading(reading, letters, SlotMeta{"", true, false, true, false, {}});
+  undoableChoices_.clear();
+  runnerUps_.clear();
+  walk();
+  return true;
+}
+
+// Repeated initials normally correct the preceding key. In standard Zhuyin
+// they cannot form one syllable, but may be intentional in shorthand modes.
+bool ZhuyinComposer::consecutiveInitials(const std::string& keys) const {
+  const auto* layout = reading_.keyboardLayout();
+  return !abbreviated_ && !omitTones_ && layout == BopomofoKeyboardLayout::StandardLayout() &&
+         std::all_of(keys.begin(), keys.end(), [layout](char c) {
+           return c >= 'a' && c <= 'z' && layout->syllableFromKeySequence(std::string(1, c)).hasConsonant();
+         });
+}
+
+bool ZhuyinComposer::isSyllableKeys(const std::string& keys) const {
+  if (keys.empty()) return false;
+  std::string typed = keys.back() == ' ' ? keys.substr(0, keys.size() - 1) : keys;
+  if (typed.empty() || typed.find(' ') != std::string::npos) return false;
+  const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
+  BopomofoSyllable syllable = layout->syllableFromKeySequence(typed);
+  bool hasTone = syllable.hasToneMarker(), space = keys.back() == ' ';
+  if (hasTone && space) return false;
+  if (!syllable.hasConsonant() && !syllable.hasMiddleVowel() && !syllable.hasVowel()) return false;  // a tone alone, as 6 or 4
+  if (!hasTone && !space && typed.size() == 1) return false;
+  std::string reading = syllable.composedString() + (hasTone || space ? "" : std::string(1, kAnyTone));
+  return layout->keySequenceFromSyllable(syllable) == typed && dictionary_->hasUnigrams(reading);
+}
+
+bool ZhuyinComposer::isToneKey(char key) const {
+  std::vector<BopomofoSyllable::Component> components = reading_.keyboardLayout()->keyToComponents(key);
+  return components.size() == 1 && BopomofoSyllable(components[0]).hasToneMarker();
+}
+
+std::string ZhuyinComposer::popFront(size_t count) {
+  std::string text;
+  for (const Segment& segment : segments_) {
+    if (segment.start < count) text += segment.text;
+  }
+  if (count > 0) leadingCapital_ = 0;
+  size_t cursor = grid_.cursor();
+  grid_.setCursor(count);
+  while (grid_.cursor() > 0) deleteReadingBeforeCursor();
+  grid_.setCursor(cursor - count);
+  recentSinglePicks_.clear();
+  undoableChoices_.clear();
+  runnerUps_.clear();
+  setTextBefore(decoder_.hanBefore() + text);
+  walk();
+  return text;
+}
+
+std::optional<size_t> ZhuyinComposer::undoChoice() {
+  if (undoableChoices_.empty()) return std::nullopt;
+  Choice choice = std::move(undoableChoices_.back());
+  undoableChoices_.pop_back();
+  auto word = std::find_if(segments_.begin(), segments_.end(), [&](const Segment& segment) {
+    return segment.chosen && segment.start == choice.start && segment.length == choice.length;
+  });
+  // An explicit single-character pick can be absorbed into a longer matching phrase.
+  if (word == segments_.end() &&
+      (choice.correctedReading.empty() || choice.start >= meta_.size() || !meta_[choice.start].locked ||
+       grid_.readings()[choice.start] != choice.correctedReading)) return std::nullopt;
+  size_t cursor = grid_.cursor();
+  grid_.setCursor(choice.start + choice.length);
+  for (size_t i = 0; i < choice.length; i++) deleteReadingBeforeCursor();
+  for (size_t i = 0; i < choice.readings.size(); i++) {
+    SlotMeta restored = i < choice.metas.size() ? std::move(choice.metas[i]) : SlotMeta{};
+    restored.locked = false;
+    insertReading(choice.readings[i], choice.letters[i], std::move(restored));
+  }
+  if (cursor >= choice.start + choice.length) cursor = cursor - choice.length + choice.readings.size();
+  grid_.setCursor(std::min(cursor, grid_.length()));
+  recentSinglePicks_.clear();
+  runnerUps_.clear();
+  walk();
+  return choice.start;
+}
+
+bool ZhuyinComposer::backspace() {
+  if (!reading_.isEmpty() || !pendingKeys_.empty()) {
+    bool shown = readingShown_;
+    hideReading();
+    if (mixedActive() && !pendingKeys_.empty()) {
+      pendingKeys_.pop_back();
+      reading_.clear();
+      pendingOverwritten_ = false;
+      pendingSoftSpace_ = false;
+      for (char c : pendingKeys_) {
+        if (c == kSoftSpace) {
+          pendingSoftSpace_ = true;
+          continue;
+        }
+        BopomofoReadingBuffer prev = reading_;
+        bool tf = prev.isEmpty() && isToneKey(c);
+        reading_.combineKey(c);
+        if (ComponentCount(reading_.syllable()) <= ComponentCount(prev.syllable()) || tf ||
+            reading_.hasToneMarkerOnly()) {
+          pendingOverwritten_ = true;
+        }
+      }
+      if (pendingKeys_.empty()) {
+        runnerUps_.clear();
+        walk();
+        if (grid_.cursor() > 0) reparseActiveRun();
+      } else {
+        showReading();
+        walk();
+        reparseActiveRun();
+      }
+      return true;
+    }
+    reading_.backspace();
+    pendingKeys_ = reading_.isEmpty() ? "" : reading_.keyboardLayout()->keySequenceFromSyllable(reading_.syllable());
+    pendingOverwritten_ = false;
+    pendingSoftSpace_ = false;
+    showReading();
+    if (shown || readingShown_) walk();
+    return true;
+  }
+  if (grid_.length() == 0) return false;
+  size_t cursor = grid_.cursor();
+  if (mixedActive() && cursor > 0 && meta_[cursor - 1].isMixed && !meta_[cursor - 1].locked) {
+    std::string& raw = meta_[cursor - 1].rawKeys;
+    if (raw.size() <= 1) {
+      deleteReadingBeforeCursor();
+      if (grid_.length() == 0) leadingCapital_ = 0;
+      runnerUps_.clear();
+      walk();
+      return true;
+    }
+    raw.pop_back();
+    if (raw.empty()) {
+      deleteReadingBeforeCursor();
+      if (grid_.length() == 0) leadingCapital_ = 0;
+      runnerUps_.clear();
+      walk();
+      return true;
+    }
+    reparseActiveRun(/*forceWalk=*/true);
+    return true;
+  }
+  // Up to three digits may be a syllable with the wrong tone (106, then 4). A longer number, one the cursor is inside,
+  // or one a word followed (12點) keeps its other digits though they may spell Zhuyin (2026, then 20).
+  size_t end = isNumberSlot(cursor) ? cursor : cursor - 1;
+  size_t start = end;
+  while (isNumberSlot(start)) start--;
+  if (end < cursor || end - start >= 4 || isNumberSlot(cursor + 1)) {
+    keepNumber(end);
+  }
+  deleteReadingBeforeCursor();
+  if (grid_.length() == 0) leadingCapital_ = 0;
+  runnerUps_.clear();
+  walk();
+  if (mixedActive() && grid_.cursor() > 0) reparseActiveRun(/*forceWalk=*/false);
+  return true;
+}
+
+bool ZhuyinComposer::deleteForward() {
+  if (grid_.cursor() == grid_.length()) return false;
+  keepNumber(grid_.cursor());
+  if (!deleteReadingAfterCursor()) return false;
+  if (grid_.length() == 0) leadingCapital_ = 0;
+  runnerUps_.clear();
+  walk();
+  return true;
+}
+
+void ZhuyinComposer::setTextBefore(const std::string& text) {
+  refiner_->setTextBefore(text);
+  GridComposer::setTextBefore(text);
+}
+
+void ZhuyinComposer::setProfile(Profile profile) {
+  GridComposer::setProfile(profile);
+  refiner_->setProfile(profile);
+}
+
+void ZhuyinComposer::setSentenceModel(std::shared_ptr<const SentenceModel> sentences) {
+  sentences_ = sentences && sentences->isLoaded() ? sentences : nullptr;
+  decoder_.setSentenceModel(sentences_);
+  refiner_->setSentenceModel(sentences_);
+  walk();
+}
+
+bool ZhuyinComposer::refine() {
+  if (!refinePending()) return false;
+  std::string before = text();
+  Lattice lattice = walkLattice();
+  lattice.keepMemo = lattice.refining = true;
+  show(refiner_->decode(lattice));
+  refined_ = true;
+  return text() != before;
+}
+
+namespace {
+
+// The lattice of a rerank in the background, with the grid nodes whose unigrams it points into.
+struct RefineSnapshot {
+  Lattice lattice;
+  std::vector<std::shared_ptr<const void>> owners;
+};
+
+}  // namespace
+
+IComposer::RefineJob ZhuyinComposer::refineJob() {
+  if (!refinePending()) return {};
+  auto snapshot = std::make_shared<RefineSnapshot>();
+  snapshot->lattice = walkLattice();
+  snapshot->lattice.keepMemo = snapshot->lattice.refining = true;
+  for (const LatticeNode& node : snapshot->lattice.nodes) {
+    if (std::shared_ptr<const void> owner = node.unigramOwner.lock()) snapshot->owners.push_back(std::move(owner));
+  }
+  std::shared_ptr<const Lattice> lattice(snapshot, &snapshot->lattice);
+  return [this, refiner = refiner_, lattice, revision = revision_](const CancelToken& cancel) -> std::function<bool()> {
+    // On the job's thread only the lattice and refiner_ are read, which the composer's thread uses only under its lock.
+    return [this, revision, result = refiner->decode(*lattice, &cancel)]() mutable {
+      if (revision != revision_) return false;
+      std::string before = text();
+      show(std::move(result));
+      refined_ = true;
+      return text() != before;
+    };
+  };
+}
+
+void ZhuyinComposer::setUserChoices(std::shared_ptr<UserChoices> userChoices) {
+  userChoices_ = std::move(userChoices);
+  static_cast<ZhuyinModel&>(*dictionary_).setUserChoices(userChoices_);
+  decoder_.setUserChoices(userChoices_);
+  refiner_->setUserChoices(userChoices_);
+  walk();
+}
+
+void ZhuyinComposer::clear() {
+  recentSinglePicks_.clear();
+  undoableChoices_.clear();
+  endReading();
+  leadingCapital_ = 0;
+  runnerUps_.clear();
+  grid_.clear();
+  typed_.clear();
+  meta_.clear();
+  segments_.clear();
+  segmentWords_.clear();
+  sentenceAlternatives_.clear();
+  refined_ = false;
+  revision_++;
+  fallback_.reset();
+  fallbackWords_.reset();
+  auto& model = static_cast<ZhuyinModel&>(*dictionary_);
+  model.clearMixedDisplays();
+  if (scratch_) {
+    model.forgetMacros();  // a date or time they give is looked up anew
+  } else {
+    model.clearLookups();
+  }
+  if (!FileReads::kComposersKeepPages && !scratch_) {
+    if (chars_) chars_->releasePages();
+    if (sentences_) sentences_->releasePages();
+  }
+  // A running job owns its decoder until it exits. Never take its decode lock here.
+  if (refiner_.use_count() > 1) refiner_ = decoder_.newRefiner();
+  else refiner_->clearMemory();
+  if (scratch_) {
+    decoder_.clearMemory();
+  } else {
+    releaseMemory();
+  }
+}
+
+void ZhuyinComposer::walk() {
+  if (deferWalks_) {
+    walkDeferred_ = true;
+    return;
+  }
+#ifndef _WIN32
+  // On Windows VirtualUnlock walks 18 MB of page tables in kernel mode on every walk(); clear() still releases pages when idle.
+  if (lm_ && !FileReads::kComposersKeepPages && !scratch_) lm_->releasePages();
+#endif
+  if (grid_.length() == 0) static_cast<ZhuyinModel&>(*dictionary_).forgetMacros();
+  show(decoder_.decode(walkLattice()));
+  refined_ = false;
+}
+
+Lattice ZhuyinComposer::walkLattice() const {
+  Lattice lattice = gridLattice(/*liftOverrides=*/true);
+  lattice.allowPickExtension = true;
+  lattice.allowSandhi = true;
+  lattice.markDoubtful = true;
+  lattice.softSingleToneless = true;
+  lattice.isRomanized = false;
+  lattice.readingShown = readingShown_ && !rerankOpen_;
+  lattice.keepMemo = keepMemo_;
+  return lattice;
+}
+
+void ZhuyinComposer::show(DecodeResult res) {
+  revision_++;
+  segments_ = std::move(res.segments);
+  for (Segment& seg : segments_) {
+    if (IsMixedReading(seg.reading)) seg.doubtful = false;
+  }
+  segmentWords_ = std::move(res.segmentWords);
+  sentenceAlternatives_ = std::move(res.sentenceAlternatives);
+}
+
+std::optional<Segment> ZhuyinComposer::segmentFrom(size_t start) const {
+  for (const Segment& segment : segments_) {
+    if (start < segment.start || start >= segment.start + segment.length) continue;
+    if (start == segment.start) return segment;
+    std::string reading = segment.reading;
+    for (size_t skip = start - segment.start; skip > 0; skip--) {
+      reading.erase(0, reading.find(grid_.readingSeparator()) + grid_.readingSeparator().size());
+    }
+    return Segment{"", reading, start, segment.start + segment.length - start, false};
+  }
+  return std::nullopt;
+}
+
+GridComposer::Choices ZhuyinComposer::choices(const Segment& segment, bool fromEnd) {
+  Choices found;
+  auto add = [&](size_t from, size_t to, const Candidate* skip) {
+    std::string typed = readingsBetween(from, to);
+    std::vector<ReadingGrid::Candidate> own;
+    for (const ReadingGrid::Candidate& candidate : grid_.candidatesAt(from)) {
+      if (candidate.reading != typed) continue;
+      if (skip && candidate.reading == skip->reading && candidate.value == skip->value) continue;
+      own.push_back(candidate);
+    }
+    std::vector<ptrdiff_t> ranks(own.size(), 0);
+    for (size_t i = 0; i < segments_.size(); i++) {
+      if (segments_[i].start != from || segments_[i].start + segments_[i].length != to) continue;
+      (refined_ ? *refiner_ : decoder_).rankSegmentFollowing(i, segmentWords_[i]);
+      const std::vector<std::string>& order = segmentWords_[i];
+      for (size_t k = 0; k < own.size(); k++) ranks[k] = std::find(order.begin(), order.end(), own[k].value) - order.begin();
+    }
+    std::vector<size_t> byRank(own.size());
+    for (size_t k = 0; k < own.size(); k++) byRank[k] = k;
+    std::stable_sort(byRank.begin(), byRank.end(), [&](size_t a, size_t b) { return ranks[a] < ranks[b]; });
+    for (size_t k = 0; k < byRank.size(); k++) found.emplace_back(from, own[byRank[k]]);
+  };
+  size_t end = segment.start + segment.length;
+  auto injectSentenceAlternatives = [&] {
+    if (sentenceAlternatives_.empty() || found.empty()) return;
+    std::vector<std::pair<size_t, ReadingGrid::Candidate>> promoted;
+    std::vector<bool> taken(found.size(), false);
+    for (const SentenceAlternative& alt : sentenceAlternatives_) {
+      bool matchesAnchor = fromEnd ? (alt.start + alt.length == end) : (alt.start == segment.start);
+      if (!matchesAnchor || alt.text == segment.text) continue;
+      size_t matchIdx = found.size();
+      for (size_t i = 0; i < found.size(); i++) {
+        if (found[i].first == alt.start && found[i].second.value == alt.text) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx == 0) continue;
+      if (matchIdx < found.size()) {
+        if (!taken[matchIdx]) {
+          taken[matchIdx] = true;
+          promoted.emplace_back(found[matchIdx].first, found[matchIdx].second);
+        }
+      } else {
+        promoted.emplace_back(alt.start, ReadingGrid::Candidate(alt.reading, alt.text, alt.text));
+      }
+    }
+    if (promoted.empty()) return;
+    std::vector<std::pair<size_t, ReadingGrid::Candidate>> reordered;
+    reordered.reserve(found.size() + promoted.size());
+    reordered.emplace_back(found[0].first, found[0].second);
+    for (const auto& item : promoted) reordered.emplace_back(item.first, item.second);
+    for (size_t i = 1; i < found.size(); i++) {
+      if (!taken[i]) reordered.emplace_back(found[i].first, found[i].second);
+    }
+    found.swap(reordered);
+  };
+  addSpanChoices(segment, fromEnd, found, add);
+  injectSentenceAlternatives();
+  return found;
+}
+
+void ZhuyinComposer::replaceReadings(size_t start, size_t length, const std::string& reading) {
+  size_t cursor = grid_.cursor();
+  grid_.setCursor(start + length);
+  for (size_t i = 0; i < length; i++) deleteReadingBeforeCursor();
+  size_t before = grid_.length();
+  const std::string& separator = grid_.readingSeparator();
+  for (size_t from = 0;;) {
+    size_t to = reading.find(separator, from);
+    insertReading(reading.substr(from, to - from));
+    if (to == std::string::npos) break;
+    from = to + separator.size();
+  }
+  if (cursor >= start + length) cursor = cursor - length + (grid_.length() - before);
+  grid_.setCursor(std::min(cursor, grid_.length()));
+}
+
+// A rejected tone key can disappear from the parsed run before a dot is typed.
+// Only repair a whole, unedited domain on explicit Down, never a partial range.
+void ZhuyinComposer::restoreDomainKeys(const std::string& keys) {
+  for (auto& offer : runnerUps_) {
+    auto& slot = offer.mixed;
+    if (!offer.domain || offer.slotStart || slot.hasLeadingCapital || keys.size() <= slot.rawKeys.size() ||
+        keys.size() > kMaxDomainLength || DomainOf(keys) == DomainEnding::kNone) continue;
+    size_t matched = 0;
+    for (char key : keys) {
+      if (matched < slot.rawKeys.size() && key == slot.rawKeys[matched]) ++matched;
+    }
+    if (matched != slot.rawKeys.size()) continue;
+    slot.rawKeys = keys;
+    slot.alternatives.clear();
+    applyMixedAlternatives(slot, 0);
+  }
+}
+
+std::string ZhuyinComposer::domainOffer(size_t start) const {
+  for (const auto& offer : runnerUps_) {
+    const size_t end = offer.slotStart + offer.slotCount + (offer.includesOpen && readingShown_ ? 1 : 0);
+    if (offer.domain && start >= offer.slotStart && end == cursor()) return offer.mixed.candidateDisplay;
+  }
+  return {};
+}
+
+std::vector<std::string> ZhuyinComposer::candidates(const Segment& segment, bool fromEnd) {
+  std::vector<std::string> values;
+  std::unordered_set<std::string> seen;
+  if (segment.length == 1 && segment.start < meta_.size() && meta_[segment.start].isMixed) {
+    const MixedSlot& mixed = meta_[segment.start].mixed;
+    for (const std::string& alt : mixed.alternatives) {
+      if (seen.insert(alt).second) values.push_back(alt);
+    }
+    if (seen.insert(mixed.candidateDisplay).second) values.insert(values.begin(), mixed.candidateDisplay);
+    for (const std::string& zh : zhuyinFallbackCandidates(ReplaceSoftSpaces(mixed.rawKeys), !mixed.pureEnglish)) {
+      if (seen.insert(zh).second) values.push_back(zh);
+    }
+  } else if (segment.length) {
+    for (const auto& [at, candidate] : choices(segment, fromEnd)) {
+      if (seen.insert(candidate.value).second) values.push_back(candidate.value);
+    }
+  }
+  for (const RunnerUpOffer& ru : runnerUps_) {
+    size_t ruEnd = ru.slotStart + ru.slotCount + (ru.includesOpen && readingShown_ ? 1 : 0);
+    if (segment.start >= ru.slotStart && segment.start + segment.length == ruEnd) {
+      if (seen.insert(ru.mixed.candidateDisplay).second) {
+        // The number whose digits spell a word with its tone (284 is 大) comes after that word's homophones.
+        bool last = !ru.includesOpen && std::all_of(ru.mixed.rawKeys.begin(), ru.mixed.rawKeys.end(), IsNumberKey);
+        values.insert(last ? values.end() : values.begin() + static_cast<ptrdiff_t>(std::min<size_t>(1, values.size())),
+                      ru.mixed.candidateDisplay);
+      }
+    }
+  }
+  for (size_t at = segment.start; at < segment.start + segment.length; at++) {
+    if (auto offer = numberOffer(at); offer && seen.insert(offer->first + offer->second.value).second) {
+      values.push_back(offer->first + offer->second.value);
+    }
+  }
+  return values;
+}
+
+std::optional<std::pair<std::string, std::string>> ZhuyinComposer::wordIn(size_t from, size_t to) const {
+  if (!spellsWords(from, to)) return std::nullopt;
+  std::string word, reading;
+  for (const Segment& segment : segments_) {
+    if (segment.start + segment.length <= from || segment.start >= to) continue;
+    const std::string typed = readingsBetween(segment.start, segment.start + segment.length);
+    std::string own = ownReading(typed, segment.text);
+    if (own.empty()) return std::nullopt;
+    if (fuzzy_) {
+      auto words = lm_->getUnigrams(own);
+      if (std::none_of(words.begin(), words.end(), [&](const auto& unigram) { return unigram.value() == segment.text; })) {
+        return std::nullopt;
+      }
+    }
+    if (!appendPart(segment, own, from, to, word, reading)) return std::nullopt;
+  }
+  return std::make_pair(word, reading);
+}
+
+std::string ZhuyinComposer::ownReading(const std::string& reading, const std::string& word,
+                                       std::vector<std::string>*) const {
+  if (reading.find(kAnyTone) == std::string::npos) return reading;
+  auto& dictionary = static_cast<ZhuyinModel&>(*dictionary_);
+  const auto& matches = dictionary.matches(reading);
+  for (size_t i = 0; i < matches.words.size(); ++i) {
+    if (matches.words[i].value() == word) return matches.readings[i];
+  }
+  return "";
+}
+
+std::string ZhuyinComposer::readingOf(const Segment& segment, const std::string& value, bool fromEnd) {
+  for (const auto& [start, candidate] : choices(segment, fromEnd)) {
+    if (candidate.value != value) continue;
+    if (fuzzy_) {
+      auto own = lm_->getUnigrams(candidate.reading);
+      if (std::none_of(own.begin(), own.end(), [&](const auto& unigram) { return unigram.value() == value; })) return "";
+    }
+    return candidate.reading;
+  }
+  return "";
+}
+
+void ZhuyinComposer::reloadWords() {
+  fallback_.reset();
+  fallbackWords_.reset();
+  std::vector<std::string> readings = grid_.readings();
+  size_t cursor = grid_.cursor();
+  auto model = std::make_shared<ZhuyinModel>(lm_, abbreviated_, fuzzy_);
+  model->setUserChoices(userChoices_);
+  model->copyMixedDisplaysFrom(static_cast<const ZhuyinModel&>(*dictionary_));
+  dictionary_ = std::move(model);
+  grid_ = ReadingGrid(dictionary_);
+  std::vector<std::string> typed = std::move(typed_);
+  std::vector<SlotMeta> metas = std::move(meta_);
+  typed_.clear();
+  meta_.clear();
+  size_t kept = 0;
+  for (size_t i = 0; i < readings.size(); i++) {
+    SlotMeta m = i < metas.size() ? std::move(metas[i]) : SlotMeta{};
+    bool lockedMixed = m.locked && m.isMixed;
+    std::string display = m.mixed.display;
+    if (insertReading(readings[i], typed[i], std::move(m))) {
+      if (lockedMixed) {
+        grid_.overrideCandidate(i, ReadingGrid::Candidate(readings[i], display, display));
+      }
+      if (i < cursor) kept++;
+    }
+  }
+  grid_.setCursor(kept);
+  walk();
+}
+
+bool ZhuyinComposer::forgetLearnedWord(const Segment& segment, const std::string& value, bool fromEnd) {
+  fallbackWords_.reset();
+  if (!userChoices_) return false;
+  if (segment.length == 1 && segment.start < meta_.size() && meta_[segment.start].isMixed) {
+    MixedSlot& mixed = meta_[segment.start].mixed;
+    std::string keys = ReplaceSoftSpaces(mixed.rawKeys);
+    if (mixed.hasLeadingCapital && leadingCapital_) keys = std::string(1, leadingCapital_) + keys;
+    std::string reading = "latin:" + LowercaseAscii(keys);
+    if (!userChoices_->forget(reading, value)) return false;
+    bool inActiveTail = !mixed.locked && grid_.cursor() > segment.start && reading_.isEmpty() && pendingKeys_.empty() &&
+                        std::none_of(meta_.begin() + static_cast<std::ptrdiff_t>(segment.start),
+                                     meta_.begin() + static_cast<std::ptrdiff_t>(grid_.cursor()),
+                                     [](const SlotMeta& m) { return m.locked || m.rawKeys.empty(); });
+    if (inActiveTail) {
+      reparseActiveRun(/*forceWalk=*/true);
+      return true;
+    }
+    if (mixed.pureEnglish) {
+      char cap = (mixed.hasLeadingCapital && segment.start == 0) ? leadingCapital_ : 0;
+      if (auto def = englishOf(ReplaceSoftSpaces(mixed.rawKeys), cap)) {
+        auto it = std::find(mixed.alternatives.begin(), mixed.alternatives.end(), *def);
+        if (it != mixed.alternatives.end()) std::rotate(mixed.alternatives.begin(), it, it + 1);
+      }
+      applyMixedAlternatives(mixed, cap);
+      static_cast<ZhuyinModel&>(*dictionary_).setMixedDisplay(grid_.readings()[segment.start], mixed.display);
+    }
+    reloadWords();
+    return true;
+  }
+  return forgetChoice(segment, value, fromEnd);
+}
+
+bool ZhuyinComposer::canCorrect(size_t at) const {
+  return at < meta_.size() && !meta_[at].locked && !meta_[at].isMixed && !meta_[at].rawKeys.empty() && !isNumberSlot(at + 1) &&
+         reading_.isEmpty() && pendingKeys_.empty();
+}
+
+std::vector<ZhuyinComposer::Correction> ZhuyinComposer::corrections(size_t at) const {
+  std::vector<Correction> result;
+  if (!canCorrect(at)) return result;
+  const auto* layout = reading_.keyboardLayout();
+  const auto original = grid_.readings()[at];
+  auto base = original;
+  if (base.ends_with('*')) base.pop_back();
+  auto bare = std::string(Reading::StripTone(base));
+  auto encode = [&](const std::string& r) {
+    return layout->keySequenceFromSyllable(BopomofoSyllable::FromComposedString(r));
+  };
+  const auto keys = encode(base);
+  if (keys.empty() || keys.size() > 5) return result;
+  std::unordered_set<std::string> seen{original};
+  // At most 5 keys, 6 insertion points × 45 physical keys plus deletions, neighbours and tones.
+  constexpr size_t kMaxCorrectionReadings = 32;
+  size_t budget = 336, accepted = 0;
+  uint32_t previous = UINT32_MAX;
+  if (bigram_ && at && canCorrect(at - 1)) {
+    for (const auto& seg : segments_)
+      if (seg.start + seg.length == at) previous = bigram_->id(seg.text).value_or(UINT32_MAX);
+  }
+  auto offer = [&](const std::string& seq, bool tone) {
+    if (!budget || accepted >= kMaxCorrectionReadings || seq.empty()) return;
+    --budget;
+    auto syl = layout->syllableFromKeySequence(seq);
+    if (syl.isEmpty() || layout->keySequenceFromSyllable(syl) != seq) return;
+    auto r = syl.composedString();
+    if (Reading::StripTone(r).empty() || !seen.insert(r).second) return;
+    auto words = lm_->getUnigrams(r);
+    if (words.empty()) return;
+    ++accepted;
+    // Reward words attested alongside the unchanged neighbour, without a sentence walk.
+    std::unordered_set<std::string> contextual;
+    for (int direction : {-1, 1}) {
+      if (direction < 0 && !at) continue;
+      size_t n = direction < 0 ? at - 1 : at + 1;
+      if (!canCorrect(n)) continue;
+      const auto& other = grid_.readings()[n];
+      auto pair = n < at ? other + "-" + r : r + "-" + other;
+      auto adjacent = wordIn(n, n + 1);
+      if (!adjacent || adjacent->first.empty()) continue;
+      for (const auto& u : lm_->getUnigrams(pair)) {
+        const auto& w = u.value();
+        const auto& a = adjacent->first;
+        if (n < at && w.starts_with(a)) contextual.insert(w.substr(a.size()));
+        if (n > at && w.ends_with(a)) contextual.insert(w.substr(0, w.size() - a.size()));
+      }
+    }
+    size_t first = result.size();
+    std::unordered_set<std::string> values;
+    for (const auto& u : words) {
+      auto points = CharModel::CodePoints(u.value());
+      if (points.size() != 1 || !CharModel::IsHan(points.front()) || !values.insert(u.value()).second) continue;
+      double score = previous == UINT32_MAX ? u.score() :
+          decoder_.wordScore(UINT32_MAX, previous, bigram_->id(u.value()).value_or(UINT32_MAX), u.score());
+      result.push_back({at, original, r, seq + (syl.hasToneMarker() ? "" : " "), u.value(), u.rawValue(),
+                        score + (tone ? 1.0 : 0.0) + (contextual.contains(u.value()) ? 3.0 : 0.0), revision_, cursor()});
+      if (values.size() == 32) break;
+    }
+    if (result.size() > first + 3) {
+      std::stable_sort(result.begin() + first, result.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+      result.resize(first + 3);
+    }
+  };
+  for (auto tone : {"", "ˊ", "ˇ", "ˋ", "˙"}) offer(encode(bare + tone), true);
+  // Physical US key positions, independent of the symbols assigned by the active layout.
+  constexpr std::string_view rows[] = {"1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"};
+  constexpr int offsets[] = {0, 1, 2, 4};
+  for (size_t i = 0; i < keys.size(); ++i) {
+    offer(std::string(keys).erase(i, 1), false);
+    for (int y = 0; y < 4; ++y) {
+      auto x = rows[y].find(keys[i]);
+      if (x == std::string_view::npos) continue;
+      for (int row = std::max(0, y - 1); row <= std::min(3, y + 1); ++row) {
+        for (int col = 0; col < static_cast<int>(rows[row].size()); ++col) {
+          if (rows[row][col] != keys[i] && std::abs(4 * (static_cast<int>(x) - col) + offsets[y] - offsets[row]) <= 4)
+            offer(std::string(keys).replace(i, 1, 1, rows[row][col]), false);
+        }
+      }
+    }
+  }
+  // Interleave physical rows so a busy initial cannot exhaust the cap before the bottom row.
+  for (size_t col = 0; col < rows[0].size() && accepted < kMaxCorrectionReadings; ++col)
+    for (auto row : rows)
+      if (col < row.size())
+        for (size_t i = 0; i <= keys.size(); ++i) offer(std::string(keys).insert(i, 1, row[col]), false);
+  std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+  if (result.size() > 48) result.resize(48);
+  return result;
+}
+
+bool ZhuyinComposer::correct(const Correction& item) {
+  if (item.revision != revision_ || item.cursor != cursor()) return false;
+  for (const auto& c : corrections(item.at)) {
+    if (c.original != item.original || c.reading != item.reading || c.word != item.word) continue;
+    auto old = wordIn(c.at, c.at + 1);
+    Segment segment{old ? old->first : "", c.original, c.at, 1, false};
+    fallbackWords_.reset();
+    return applyChoice(c.at, Candidate(c.reading, c.word, c.raw), segment, c.keys);
+  }
+  return false;
+}
+
+bool ZhuyinComposer::choose(const Segment& segment, const std::string& value, bool fromEnd) {
+  fallbackWords_.reset();  // a pick teaches the user model, which the fallback's words follow
+  auto insertLockedMixed = [&](size_t at, size_t eraseCount, MixedSlot mixed) {
+    auto& model = static_cast<ZhuyinModel&>(*dictionary_);
+    grid_.setCursor(at + eraseCount);
+    for (size_t i = 0; i < eraseCount; i++) deleteReadingBeforeCursor();
+    if (std::all_of(mixed.rawKeys.begin(), mixed.rawKeys.end(), IsNumberKey)) {
+      for (char digit : mixed.rawKeys) insertNumberKey(digit, /*kept=*/true);
+      runnerUps_.clear();
+      walk();
+      return;
+    }
+    std::string key = kMixedPrefix + std::to_string(nextMixedId_++);
+    mixed.locked = true;
+    std::string display = mixed.display;
+    model.setMixedDisplay(key, display);
+    SlotMeta slot{mixed.rawKeys, true, false, true, true, std::move(mixed)};
+    insertReading(key, "", std::move(slot));
+    grid_.overrideCandidate(at, ReadingGrid::Candidate(key, display, display));
+    grid_.setCursor(at + 1);
+    runnerUps_.clear();
+    walk();
+  };
+  // A runner-up English/mixed offer ending with the segment (我們 -> ja, example歐此 -> example.shop).
+  auto chooseRunnerUp = [&] {
+    for (const RunnerUpOffer& ru : runnerUps_) {
+      size_t ruEnd = ru.slotStart + ru.slotCount + (ru.includesOpen && readingShown_ ? 1 : 0);
+      if (segment.start >= ru.slotStart && segment.start + segment.length == ruEnd &&
+          value == ru.mixed.candidateDisplay) {
+        size_t gridLenBefore = grid_.length();
+        bool hadShown = readingShown_;
+        size_t totalToErase = ruEnd - ru.slotStart;
+        hideReading();
+        endReading();
+        size_t eraseCount = (hadShown && ruEnd == gridLenBefore && totalToErase > 0) ? totalToErase - 1 : totalToErase;
+        insertLockedMixed(ru.slotStart, eraseCount, ru.mixed);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (segment.length == 1 && segment.start < meta_.size() && meta_[segment.start].isMixed) {
+    MixedSlot slot = meta_[segment.start].mixed;
+    // Subcase 1a: merge with previous space-closed Zhuyin word (e.g. 因 + next -> up next).
+    if (!slot.mergePrevWord.empty() && value == slot.mergePrevWord && segment.start > 0) {
+      MixedSlot merged;
+      merged.rawKeys = meta_[segment.start - 1].rawKeys + slot.rawKeys;
+      merged.candidateDisplay = value;
+      merged.display = value;
+      merged.alternatives = {value};
+      merged.pureEnglish = true;
+      insertLockedMixed(segment.start - 1, 2, std::move(merged));
+      return true;
+    }
+    // Subcase 1b: split multi-word English whose first word is also a space-closed Zhuyin syllable (up next -> 因 + next).
+    if (!slot.splitSecondWord.empty() && value == slot.splitFirstWord + slot.splitSecondWord) {
+      std::string firstReading = decodeSyllableReading(slot.splitFirstKeys);
+      if (!firstReading.empty()) {
+        grid_.setCursor(segment.start + 1);
+        deleteReadingBeforeCursor();
+        insertReading(firstReading, "", SlotMeta{slot.splitFirstKeys, true, false, true, false, {}});
+        grid_.overrideCandidate(segment.start, ReadingGrid::Candidate(firstReading, slot.splitFirstWord, slot.splitFirstWord));
+        MixedSlot tail;
+        tail.rawKeys = slot.rawKeys.size() > slot.splitFirstKeys.size()
+                           ? slot.rawKeys.substr(slot.splitFirstKeys.size())
+                           : slot.rawKeys;
+        tail.candidateDisplay = slot.splitSecondWord;
+        tail.display = slot.splitSecondWord;
+        tail.alternatives = {slot.splitSecondWord};
+        tail.pureEnglish = true;
+        insertLockedMixed(segment.start + 1, 0, std::move(tail));
+        return true;
+      }
+    }
+    // Subcase 1c: pick an alternative form (or confirm the winning English/mixed candidate).
+    auto altIt = std::find(slot.alternatives.begin(), slot.alternatives.end(), value);
+    if (altIt != slot.alternatives.end() || value == slot.candidateDisplay) {
+      recordMixedChoice(slot, value);
+      slot.candidateDisplay = value;
+      slot.display = (slot.hasLeadingCapital && value.size() > 1) ? value.substr(1) : value;
+      insertLockedMixed(segment.start, 1, std::move(slot));
+      return true;
+    }
+    if (chooseRunnerUp()) return true;
+    // Subcase 1d: fall back to Zhuyin decoding of the raw keys (e.g. CP值 -> 很直).
+    ZhuyinComposer temp(lm_, bigram_, userModel_, LatticeDecoder::kContextWeight, LatticeDecoder::kTrigramWeight,
+                        chars_, LatticeDecoder::kCharWeight, nullptr, abbreviated_, omitTones_, fuzzy_,
+                        reading_.keyboardLayout());
+    std::string raw = ReplaceSoftSpaces(slot.rawKeys);
+    bool ok = !raw.empty();
+    for (char c : raw) {
+      auto kr = (c == ' ') ? temp.completeWithFirstTone() : temp.typeReadingKey(c);
+      if (kr == KeyResult::kInvalid) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      temp.endOpenSyllable();
+      if (!temp.hasPendingReading() && !temp.grid_.readings().empty()) {
+        grid_.setCursor(segment.start + 1);
+        deleteReadingBeforeCursor();
+        size_t inserted = temp.grid_.readings().size();
+        for (size_t i = 0; i < inserted; i++) {
+          SlotMeta m = i < temp.meta_.size() ? temp.meta_[i] : SlotMeta{};
+          m.locked = true;
+          insertReading(temp.grid_.readings()[i], i < temp.typed_.size() ? temp.typed_[i] : "", std::move(m));
+        }
+        if (value == temp.text()) {
+          for (const Segment& seg : temp.segments_) {
+            grid_.overrideCandidate(segment.start + seg.start, ReadingGrid::Candidate(seg.reading, seg.text, seg.text));
+          }
+        } else {
+          bool overridden = false;
+          for (size_t pos = segment.start; pos < segment.start + inserted && !overridden; pos++) {
+            for (const ReadingGrid::Candidate& cand : grid_.candidatesAt(pos)) {
+              if (cand.value == value) {
+                overridden = grid_.overrideCandidate(pos, cand,
+                                                     ReadingGrid::Node::OverrideType::kOverrideValueWithHighScore);
+                break;
+              }
+            }
+          }
+        }
+        grid_.setCursor(segment.start + inserted);
+        runnerUps_.clear();
+        walk();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Case 2: a runner-up on a winning Zhuyin segment.
+  if (chooseRunnerUp()) return true;
+  for (size_t at = segment.start; at < segment.start + segment.length; at++) {
+    auto offer = numberOffer(at);
+    if (!offer || value != offer->first + offer->second.value) continue;
+    const auto& [number, word] = *offer;
+    std::string rest = meta_[at].rawKeys.substr(number.size());
+    std::string reading;
+    for (char digit : number) reading += kLiteral + std::string(1, digit) + kSeparator;
+    replaceReadings(at, 1, reading + word.reading);
+    for (char digit : number) meta_[at++] = SlotMeta{std::string(1, digit), true, /*overwritten=*/true, false, false, {}};
+    meta_[at] = SlotMeta{rest, true, false, /*locked=*/true, false, {}};
+    grid_.overrideCandidate(at, word);
+    recentSinglePicks_.clear();
+    undoableChoices_.clear();
+    endReading();
+    runnerUps_.clear();
+    walk();
+    return true;
+  }
+
+  for (const auto& [start, candidate] : choices(segment, fromEnd)) {
+    if (candidate.value != value) continue;
+    return applyChoice(start, candidate, segment);
+  }
+  return false;
+}
+
+bool ZhuyinComposer::applyChoice(size_t start, const Candidate& candidate, const Segment& segment,
+                                 const std::string& correctedKeys) {
+  const auto& value = candidate.value;
+  auto displaced = segment.text;
+  size_t length = SyllableCount(candidate.reading);
+  std::string typed = grid_.readings()[start];
+  for (size_t i = start + 1; i < start + length; i++) typed += grid_.readingSeparator() + grid_.readings()[i];
+  Choice undo{start, length, {}, {}, {}};
+  for (size_t i = start; i < start + length; i++) {
+    undo.readings.push_back(grid_.readings()[i]);
+    undo.letters.push_back(typedLetters(i));
+    undo.metas.push_back(i < meta_.size() ? meta_[i] : SlotMeta{});
+  }
+  if (!correctedKeys.empty()) undo.correctedReading = candidate.reading;
+  if (typed != candidate.reading) {
+    replaceReadings(start, length, candidate.reading);
+    for (size_t i = 0; i < length && i < undo.metas.size() && start + i < meta_.size(); i++) {
+      meta_[start + i].rawKeys = correctedKeys.empty() ? undo.metas[i].rawKeys : correctedKeys;
+      meta_[start + i].toned = true;
+      meta_[start + i].overwritten = correctedKeys.empty() && undo.metas[i].overwritten;
+    }
+  }
+  if (grid_.overrideCandidate(start, candidate)) {
+    for (size_t i = start; i < start + length && i < meta_.size(); i++) meta_[i].locked = true;
+    undoableChoices_.push_back(std::move(undo));
+    endReading();
+    runnerUps_.clear();
+    walk();
+    if (candidate.reading[0] == '_') return true;
+    bool isDefaultPick = (start == segment.start && length == segment.length && value == displaced);
+    if (correctedKeys.empty() && isDefaultPick) return true;
+    learnChoice(start, length, candidate.reading, value, displaced);
+    if (userChoices_) {
+      if (length == 1 && CharModel::CodePoints(value).size() == 1) {
+        if (!recentSinglePicks_.empty() && recentSinglePicks_.back().pos + 1 != start) {
+          recentSinglePicks_.clear();
+        }
+        recentSinglePicks_.push_back({start, candidate.reading, value});
+        if (recentSinglePicks_.size() > 4) recentSinglePicks_.erase(recentSinglePicks_.begin());
+        if (recentSinglePicks_.size() >= 2) {
+          std::string joinedReading, joinedWord;
+          for (size_t i = 0; i < recentSinglePicks_.size(); i++) {
+            if (i > 0) joinedReading += kSeparator;
+            joinedReading += recentSinglePicks_[i].reading;
+            joinedWord += recentSinglePicks_[i].word;
+          }
+          bool strongDict = false;
+          for (const auto& u : lm_->getUnigrams(joinedReading)) {
+            if (u.score() > -4.5) {
+              strongDict = true;
+              break;
+            }
+          }
+          userChoices_->learnNewWord(joinedReading, joinedWord, strongDict);
+        }
+      } else {
+        recentSinglePicks_.clear();
+      }
+    }
+    return true;
+  }
+  if (!correctedKeys.empty()) {
+    replaceReadings(start, 1, undo.readings.front());
+    meta_[start] = std::move(undo.metas.front());
+    typed_[start] = std::move(undo.letters.front());
+    walk();
+  }
+  return false;
+}
+
+}  // namespace ProjectKey

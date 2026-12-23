@@ -19,8 +19,10 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
-#include "PanelMetrics.h"
+#include "controller/Controller.h"
+#include "common/PanelMetrics.h"
 
 namespace ProjectKey {
 
@@ -115,7 +117,7 @@ bool ReducesMotion() {
   return settings && !g_settings_get_boolean(settings, "enable-animations");
 }
 
-constexpr uint64_t kFrameUs = 8000;
+constexpr uint64_t kFrameUs = 16667;  // 60 frames a second
 
 uint64_t NowMs() {
   return fcitx::now(CLOCK_MONOTONIC) / 1000;
@@ -153,20 +155,28 @@ void RoundedRect(cairo_t* cr, double left, double top, double right, double bott
   cairo_close_path(cr);
 }
 
+// The blur mask uses the outer radius. Cairo strokes both sides of its path.
+void WindowOutline(cairo_t* cr, double width, double height, bool rounded, double stroke) {
+  double inset = stroke / 2;
+  RoundedRect(cr, inset, inset, width - inset, height - inset, rounded ? kWindowRadius - inset : 0);
+  cairo_set_line_width(cr, stroke);
+}
+
 // A window's background with a 1px edge, rounded where a compositor shows the
 // corners; over a blur, a tint of it, as over Acrylic on Windows.
 void DrawBackground(cairo_t* cr, float width, float height, bool rounded, bool blurred, bool light) {
   const Palette& colors = PaletteOf(light);
-  RoundedRect(cr, 0.5, 0.5, width - 0.5, height - 0.5, rounded ? kWindowRadius : 0);
+  WindowOutline(cr, width, height, rounded, 1);
   SetColor(cr, colors.background, blurred ? kRowTint : 1);
   cairo_fill_preserve(cr);
   SetColor(cr, colors.line, blurred ? 0.6f : 1);
-  cairo_set_line_width(cr, 1);
   cairo_stroke(cr);
 }
 
+}  // namespace
+
 // One line of text laid out with a font, and where to draw it.
-struct Line {
+struct Panel::Line {
   PangoLayout* layout = nullptr;
   float width = 0, height = 0, baseline = 0;
   explicit Line(PangoLayout* l) : layout(l) {
@@ -176,7 +186,11 @@ struct Line {
     height = static_cast<float>(logical.height) / PANGO_SCALE;
     baseline = static_cast<float>(pango_layout_get_baseline(layout)) / PANGO_SCALE;
   }
-  ~Line() { g_object_unref(layout); }
+  Line(Line&& other) noexcept
+      : layout(std::exchange(other.layout, nullptr)), width(other.width), height(other.height), baseline(other.baseline) {}
+  ~Line() {
+    if (layout) g_object_unref(layout);
+  }
   Line(const Line&) = delete;
   Line& operator=(const Line&) = delete;
   void draw(cairo_t* cr, float x, float y) const {
@@ -186,6 +200,8 @@ struct Line {
   // Centered vertically in a line box starting at `top`.
   void draw(cairo_t* cr, float x, float top, float lineHeight) const { draw(cr, x, top + (lineHeight - height) / 2); }
 };
+
+namespace {
 
 // FreeType and HarfBuzz map the fonts' files, and measuring and drawing the candidates of key after key
 // reads pages all over them, 30 MB with the CJK and emoji fonts: they go back each time the window is
@@ -263,8 +279,13 @@ Panel::Panel(fcitx::Instance* instance, const Settings& settings) : settings_(se
   pageFont_ = Font(kMonoFont, kPageSize, PANGO_WEIGHT_MEDIUM);
   keyFont_ = Font(kKeyFont, kKeySize, PANGO_WEIGHT_MEDIUM);
   badgeFont_ = Font(kTextFont, kBadgeSize, PANGO_WEIGHT_MEDIUM);
+  badgeGlyphAsciiFont_ = Font(kTextFont, 18, PANGO_WEIGHT_BOLD);
+  badgeGlyphHanFont_ = Font(kTextFont, 17.5f, PANGO_WEIGHT_BOLD);
   // Every column fits a two-character word.
-  columnWidth_ = kCellSide + width("6", labelFont_) + kLabelGap + width("國國", candidateFont_) + kCellSide;
+  labelWidth_ = width("6", labelFont_);
+  cellPadding_ = kCellSide + labelWidth_ + kLabelGap + kCellSide;
+  emWidth_ = width("國", candidateFont_);
+  columnWidth_ = cellPadding_ + width("國國", candidateFont_);
   watchAppearance(instance);
 }
 
@@ -276,7 +297,8 @@ Panel::~Panel() {
   hint_.reset();
   proof_.reset();
   badge_.reset();
-  for (PangoFontDescription* font : {proofFont_, candidateFont_, labelFont_, pageFont_, keyFont_, badgeFont_}) {
+  for (PangoFontDescription* font : {proofFont_, candidateFont_, labelFont_, pageFont_, keyFont_, badgeFont_,
+                                     badgeGlyphAsciiFont_, badgeGlyphHanFont_}) {
     if (font) pango_font_description_free(font);
   }
   if (context_) g_object_unref(context_);
@@ -313,10 +335,15 @@ std::vector<std::string> Panel::problems() const {
 
 // A cell's natural width: side padding, label, gap, text, side padding.
 float Panel::cellWidth(const std::string& candidate) const {
-  return kCellSide + width("6", labelFont_) + kLabelGap + width(candidate, candidateFont_) + kCellSide;
+  auto [known, added] = textWidths_.try_emplace(candidate);
+  if (added) known->second = width(candidate, candidateFont_);
+  return cellPadding_ + known->second;
 }
 
 int Panel::span(const std::string& candidate) const {
+  if (int units = EstimatedFullWidthUnits(candidate); units > 0) {
+    return EstimatedColumns(units, cellPadding_, emWidth_, columnWidth_, kMaxGridColumns);
+  }
   int span = static_cast<int>(std::ceil((cellWidth(candidate) + kCellGap) / (columnWidth_ + kCellGap)));
   return std::clamp(span, 1, kMaxGridColumns);
 }
@@ -504,24 +531,83 @@ Panel::Rect Panel::shownSelectionRect() const {
           mix(pillFrom_.bottom, pillTo_.bottom)};
 }
 
+void Panel::createPanelWindow() {
+  // On Wayland the compositor can move the window above the text once it sees its size.
+  panel_ = screen_->createWindow([this] { paintPanel(); },
+                                 [this] {
+                                   if (owner_ && content_ && panel_->mapped) show(*owner_, givenContent(), anchor_);
+                                 });
+  panel_->clicked = [this](int x, int y) { clickPanel(x, y); };
+  panel_->moved = [this](int x, int y) { hoverPanel(x, y); };
+  panel_->scrolled = [this](int notches) {
+    if (scrolled && owner_ && content_ && !panelFade_.hiding()) scrolled(*owner_, notches);
+  };
+}
+
+// Measures the words and labels that changed since the old content, then places every candidate in its row.
+void Panel::layOutRows(const std::optional<PanelContent>& old) {
+  // Laid out once for these rows, not on each frame or pointer move: Pango shapes every candidate.
+  if (!old || old->rows != content_->rows) {
+    words_.clear();
+    for (const auto& row : content_->rows) {
+      std::vector<Line>& lines = words_.emplace_back();
+      for (const std::string& word : row) lines.emplace_back(layout(word, candidateFont_));
+    }
+  }
+  if (!old || old->labels != content_->labels) {
+    labels_.clear();
+    for (size_t i = 0; i < content_->labels.size(); i++) labels_.emplace_back(layout(content_->labels.substr(i, 1), labelFont_));
+  }
+  cells_.clear();
+  for (const auto& row : content_->rows) {
+    std::vector<int> spans;
+    std::vector<float> naturalWidths;
+    for (const std::string& word : row) {
+      spans.push_back(span(word));
+      naturalWidths.push_back(cellWidth(word));
+    }
+    float pageLine = content_->pageLabel.empty() ? 0 : PageLineWidth(width(ReservedPageLabel(content_->pageLabel), pageFont_));
+    cells_.push_back(content_->vertical ? ColumnCells(naturalWidths, pageLine) : RowCells(spans, naturalWidths, columnWidth_, content_->gridAligned));
+  }
+}
+
+// Shows the candidates, with the proof row and the hint in their own windows where they have them.
+void Panel::mapWindows(fcitx::InputContext& ic, bool split, bool hint, bool preedit) {
+  synchronizedBackdrops_ = panel_->blurred && (split || hint) && screen_->synchronizedBackdrops(ic);
+  if (synchronizedBackdrops_) panel_->map(ic);
+  if (split && proof_) {
+    proof_->setOpacity(fadeAlpha(panelFade_));
+    proof_->map(ic);
+  }
+  if (hint && hint_) {
+    hint_->setOpacity(fadeAlpha(hintFade_));
+    hint_->map(ic);
+  }
+  panel_->setOpacity(fadeAlpha(panelFade_));  // before the window shows
+  if (!synchronizedBackdrops_) panel_->map(ic);
+  if (preedit && panel_->blurred && (split || hint)) {
+    panel_->afterPreedit([this] {
+      if (!owner_ || !content_ || panelFade_.hiding()) return;
+      bool remapped = false;
+      for (auto* row : {proof_.get(), hint_.get()}) {
+        if (!row || !row->mapped || !row->backdropParent) continue;
+        row->map(*owner_);
+        remapped = true;
+      }
+      if (!remapped) return;
+      panel_->map(*owner_);  // last popup keeps tracking the caret
+      paintPanel();
+    });
+  }
+}
+
 void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fcitx::Rect& anchor, bool preedit) {
   if (!ok()) return;
   use(ic);
   scale_ = screen_->scale();  // GNOME's extension reports it after Project Key loads
   light_ = light();
   theme_ = ThemeOf(settings_.get(Setting::kThemeColor), accentColor_.value_or(kNoColor), settings_.get(Setting::kCustomThemeColor));
-  if (!panel_) {
-    // On Wayland the compositor can move the window above the text once it sees its size.
-    panel_ = screen_->createWindow([this] { paintPanel(); },
-                                   [this] {
-                                     if (owner_ && content_ && panel_->mapped) show(*owner_, givenContent(), anchor_);
-                                   });
-    panel_->clicked = [this](int x, int y) { clickPanel(x, y); };
-    panel_->moved = [this](int x, int y) { hoverPanel(x, y); };
-    panel_->scrolled = [this](int notches) {
-      if (scrolled && owner_ && content_ && !panelFade_.hiding()) scrolled(*owner_, notches);
-    };
-  }
+  if (!panel_) createPanelWindow();
   bool wasVisible = panel_->mapped && !panelFade_.hiding();
   bool animate = wasVisible && content_ && !ReducesMotion();
   Rect from = shownSelectionRect();
@@ -535,18 +621,7 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   bool split = content.showsProof && !content.rows.empty();
   content_ = content;
   if (split) content_->showsProof = false;
-  // Measured once here, not on each pointer move: Pango lays out every candidate.
-  cells_.clear();
-  for (const auto& row : content_->rows) {
-    std::vector<int> spans;
-    std::vector<float> naturalWidths;
-    for (const std::string& word : row) {
-      spans.push_back(span(word));
-      naturalWidths.push_back(cellWidth(word));
-    }
-    float pageLine = content_->pageLabel.empty() ? 0 : PageLineWidth(width(ReservedPageLabel(content_->pageLabel), pageFont_));
-    cells_.push_back(content_->vertical ? ColumnCells(naturalWidths, pageLine) : RowCells(spans, naturalWidths, columnWidth_, content_->gridAligned));
-  }
+  layOutRows(old);
   hover_ = {};  // the rows may have moved under a pointer that has not
   if (!wasVisible) {
     rounded_ = screen_->composited();
@@ -568,11 +643,16 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   int proofGap = static_cast<int>(std::lround(kProofWindowGap * scale_));
   int proofRoom = split ? proofWindowHeight + proofGap : 0;
   int hintRoom = hintContent_ ? hintHeight() + static_cast<int>(std::lround(kHintGap * scale_)) : 0;
-  int needed = PlacementHeight(content.vertical, content.columns, scale_, ProofRowHeight(!content.spelling.empty()), height + proofRoom) + hintRoom;
+  // Wayland chooses a side from the surface size. Keep it stable when the
+  // grid unfolds or collapses back to just the proof row.
+  int gridRows = screen_->compositorPlaces() ? Controller::kExpandedRows : 1;
+  int needed = PlacementHeight(content.vertical, content.columns, scale_, ProofRowHeight(!content.spelling.empty()),
+                               height + proofRoom, gridRows) + hintRoom;
   proofBelow_ = panel_->above() || PlaceAbove(caret.top() - gap, screen_->height() - caret.bottom() - gap, needed);
   bool column = content.vertical && !content.rows.empty();
+  bool pagedColumn = column && !content.pageLabel.empty();
   int edge = proofBelow_ ? caret.top() - gap : caret.bottom() + gap;
-  int top = edge + CandidateTopOffset(proofBelow_, column, FullPageHeight(column, content.columns, scale_), height);
+  int top = edge + CandidateTopOffset(proofBelow_, pagedColumn, FullPageHeight(column, content.columns, scale_), height);
   // Reserve space for the whole stack even on a short page.
   panel_->minimumSurfaceHeight = needed + gap + caret.height();
   int proofWindowWidth = split ? static_cast<int>(std::ceil(proofWidth(content) * scale_)) : 0;
@@ -590,8 +670,14 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   }
   pillTo_ = to;
 
-  resize_ = {{left, top, width, height}, current.width, current.height, proofBelow_ && !column};
-  resizing_ = animate && (resize_.changesSize() || oldRowTop != rowTop() || old->showsProof != content_->showsProof || oldProofBelow != proofBelow_);
+  resize_ = {{left, top, width, height}, {current.x, current.y, current.width, current.height}, proofBelow_ && !pagedColumn};
+  // Wayland has already moved the surface. Interpolating its local origin
+  // across a side change would slide the rows through the transparent gap.
+  if (screen_->compositorPlaces()) {
+    resize_.from.x = left;
+    resize_.from.y = top + (resize_.pinMaxY ? height - current.height : 0);
+  }
+  resizing_ = animate && (resize_.changes() || oldRowTop != rowTop() || old->showsProof != content_->showsProof || oldProofBelow != proofBelow_);
   if (resizing_) {
     const auto start = resize_.at(0);
     panel_->place({start.x, start.y, start.width, start.height});
@@ -619,32 +705,7 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   }
   if (shownHint) panel_->hintFrame = {0, 0, hintWidth, hintHeight()};
   placeRows();
-  synchronizedBackdrops_ = panel_->blurred && (split || shownHint) && screen_->synchronizedBackdrops(ic);
-  if (synchronizedBackdrops_) panel_->map(ic);
-  if (split && proof_) {
-    proof_->setOpacity(fadeAlpha(panelFade_));
-    proof_->map(ic);
-  }
-  if (shownHint && hint_) {
-    hint_->setOpacity(fadeAlpha(hintFade_));
-    hint_->map(ic);
-  }
-  panel_->setOpacity(fadeAlpha(panelFade_));  // before the window shows
-  if (!synchronizedBackdrops_) panel_->map(ic);
-  if (preedit && panel_->blurred && (split || shownHint)) {
-    panel_->afterPreedit([this] {
-      if (!owner_ || !content_ || panelFade_.hiding()) return;
-      bool remapped = false;
-      for (auto* row : {proof_.get(), hint_.get()}) {
-        if (!row || !row->mapped || !row->backdropParent) continue;
-        row->map(*owner_);
-        remapped = true;
-      }
-      if (!remapped) return;
-      panel_->map(*owner_);  // last popup keeps tracking the caret
-      paintPanel();
-    });
-  }
+  mapWindows(ic, split, shownHint.has_value(), preedit);
   paintPanel();
   if (badge_ && badge_->mapped) {  // the badge and the panel both sit under the caret
     avoidPanel();
@@ -652,7 +713,6 @@ void Panel::show(fcitx::InputContext& ic, const PanelContent& content, const fci
   }
   if (sliding_ || resizing_ || panelFade_.start) startTimer(panelTimer_, &Panel::tickPanel);
   screen_->sync();
-  ReleaseFontPages();
 }
 
 PanelHit Panel::hitPanel(int x, int y) const {
@@ -675,22 +735,22 @@ void Panel::hoverPanel(int x, int y) {
 
 // From where the window is now, so one fading out turns back. False without a
 // compositor, as a window then has no alpha to fade with, and with reduced motion.
-bool Panel::startFade(Fade& fade, float to) {
+bool Panel::startFade(Fade& fade, float to, int durationMs) {
   if (!screen_->composited() || ReducesMotion()) return false;
   float from = fade.start ? fadeAlpha(fade) : to > 0 ? 0 : 1;
-  fade = {NowMs(), from, to};
+  fade = {NowMs(), from, to, durationMs};
   return true;
 }
 
 float Panel::fadeAlpha(const Fade& fade) const {
   if (!fade.start) return 1;
-  float t = std::min(1.f, static_cast<float>(NowMs() - fade.start) / kWindowFadeMs);
+  float t = std::min(1.f, static_cast<float>(NowMs() - fade.start) / fade.durationMs);
   return fade.from + (fade.to - fade.from) * t;
 }
 
 // Ends a fade whose time is up; whether that was a window fading out.
 bool Panel::endFade(Fade& fade, uint64_t now) {
-  if (!fade.start || now - fade.start < static_cast<uint64_t>(kWindowFadeMs)) return false;
+  if (!fade.start || now - fade.start < static_cast<uint64_t>(fade.durationMs)) return false;
   bool out = fade.hiding();
   fade = {};
   return out;
@@ -743,6 +803,9 @@ void Panel::finishHide() {
   progress_ = 1;
   panel_->unmap();
   content_.reset();
+  words_.clear();
+  labels_.clear();
+  textWidths_.clear();
   if (proofContent_) {
     proofContent_.reset();
     panel_->proofFrame = {};
@@ -773,10 +836,12 @@ void Panel::releaseFonts() {
 
 void Panel::showHint(fcitx::InputContext& ic, const PanelContent& hint) {
   if (!ok() || !panel_ || !panel_->mapped || &ic != owner_) return;
+  if (hint.transient && hintContent_ && hintContent_->transient && hintContent_->segments == hint.segments) return;
+  if (hintHoldTimer_) hintHoldTimer_->setEnabled(false);
   if (needsRowWindows() && !hint_) hint_ = screen_->createWindow([this] { paintHint(); }, [this] { paintHint(); });
   if (!hintContent_ || hintFade_.hiding()) {
     if (hint_) hint_->setBlur(blurs());
-    startFade(hintFade_, 1);
+    startFade(hintFade_, 1, hint.transient ? kBadgeFadeInMs : kWindowFadeMs);
   }
   fadingHint_.reset();
   bool reflow = !hintContent_ || proofWidth(*hintContent_) != proofWidth(hint);
@@ -786,22 +851,41 @@ void Panel::showHint(fcitx::InputContext& ic, const PanelContent& hint) {
   else if (screen_->compositorPlaces()) paintPanel();
   else paintHint();
   if (hintFade_.start) startTimer(panelTimer_, &Panel::tickPanel);
+  if (hint.transient) {
+    try {
+      uint64_t fireAt = fcitx::now(CLOCK_MONOTONIC) + static_cast<uint64_t>(kBadgeFadeInMs + kBadgeHoldMs) * 1000;
+      if (hintHoldTimer_) {
+        hintHoldTimer_->setTime(fireAt);
+        hintHoldTimer_->setOneShot();
+      } else {
+        hintHoldTimer_ = loop_.addTimeEvent(
+            CLOCK_MONOTONIC, fireAt, 0, [this](fcitx::EventSourceTime*, uint64_t) {
+              if (hintContent_ && hintContent_->transient) hideHint(kBadgeFadeOutMs);
+              return true;
+            });
+      }
+    } catch (const fcitx::EventLoopException&) {
+    }
+  }
   screen_->sync();
 }
 
-void Panel::hideHint() {
+void Panel::hideHint(int durationMs) {
+  if (hintHoldTimer_) hintHoldTimer_->setEnabled(false);
   if (!hintContent_ || hintFade_.hiding()) return;
   fadingHint_ = std::move(hintContent_);
   hintContent_.reset();
-  if (startFade(hintFade_, 0)) {
+  if (startFade(hintFade_, 0, durationMs)) {
     startTimer(panelTimer_, &Panel::tickPanel);
     return;
   }
   finishHideHint();
   if (screen_->compositorPlaces()) paintPanel();
+  screen_->sync();
 }
 
 void Panel::finishHideHint() {
+  if (hintHoldTimer_) hintHoldTimer_->setEnabled(false);
   hintFade_ = {};
   panel_->hintFrame = {};
   if (hint_) hint_->unmap();
@@ -1068,7 +1152,6 @@ void Panel::drawCandidates(cairo_t* cr, float top, float windowWidth) {
     RoundedRect(cr, pill.left, pill.top, pill.right, pill.bottom, kPillRadius);
     cairo_fill(cr);
   }
-  float labelWidth = width("6", labelFont_);
   for (size_t r = 0; r < content_->rows.size(); r++) {
     float rowTop = top + kRowTop + r * (kCellHeight + kCellGap);
     bool labeled = static_cast<int>(r) == std::max(0, content_->selectedRow);  // as selectionRect says
@@ -1081,11 +1164,11 @@ void Panel::drawCandidates(cairo_t* cr, float top, float windowWidth) {
         RoundedRect(cr, x, cellTop, x + cells_[r][i].width, cellTop + kCellHeight, kPillRadius);
         cairo_fill(cr);
       }
-      Line word(layout(row[i], candidateFont_));
+      const Line& word = words_[r][i];
       float wordTop = cellTop + kCellTop + (kCellLine - word.height) / 2;
-      if (labeled) {
+      if (labeled && i < labels_.size()) {
         // The label shares the candidate's baseline.
-        Line label(layout(std::to_string(i + 1), labelFont_));
+        const Line& label = labels_[i];
         if (on) {
           cairo_set_source_rgba(cr, 1, 1, 1, 0.72);
         } else {
@@ -1098,7 +1181,7 @@ void Panel::drawCandidates(cairo_t* cr, float top, float windowWidth) {
       } else {
         SetColor(cr, colors.text);
       }
-      word.draw(cr, x + kCellSide + labelWidth + kLabelGap, wordTop);
+      word.draw(cr, x + kCellSide + labelWidth_ + kLabelGap, wordTop);
     }
   }
   if (!content_->pageLabel.empty()) {  // the chevron and page label sit on the first row
@@ -1139,6 +1222,12 @@ void Panel::follow(fcitx::InputContext& ic, const fcitx::Rect& anchor) {
 // MARK: Badge
 
 void Panel::showBadge(fcitx::InputContext& ic, const std::string& label, const fcitx::Rect& anchor) {
+  // A hidden Wayland popup still follows text-input focus changes. Give each
+  // mode flash its own surface so stale popup placements cannot show its pixels.
+  if (badge_ && screen_->compositorPlaces()) {
+    unmapBadge();
+    badge_.reset();
+  }
   badgeLabel_ = label;
   dictation_.reset();
   dictationLeaving_ = false;
@@ -1270,11 +1359,10 @@ void Panel::paintBadge() {
   cairo_scale(cr, scale_, scale_);
   float width = badge_->frame.width / scale_;
   const Palette& colors = PaletteOf(light_);
-  RoundedRect(cr, 0.25, 0.25, width - 0.25, kBadgeSide - 0.25, badgeFades_ ? kWindowRadius : 0);
+  WindowOutline(cr, width, kBadgeSide, badgeFades_, 0.5);
   SetColor(cr, colors.background, badge_->blurred ? kBadgeTint : 1);
   cairo_fill_preserve(cr);
   cairo_set_source_rgba(cr, 0, 0, 0, colors.edge);
-  cairo_set_line_width(cr, 0.5);
   cairo_stroke(cr);
   SetColor(cr, colors.text);
   if (dictation_) {
@@ -1291,10 +1379,14 @@ void Panel::paintBadge() {
   } else if (std::optional<ModeGlyph> mode = ModeGlyphOf(badgeLabel_)) {
     // As the Windows badge: the fill knocks the glyph out so the backdrop shows through it; past the fill
     // the glyph is in the theme color.
-    PangoFontDescription* font = Font(kTextFont, mode->glyph == "A" ? 18 : 17.5f, PANGO_WEIGHT_BOLD);
+    PangoFontDescription* font = (mode->glyph == "A" || mode->glyph == "a") ? badgeGlyphAsciiFont_ : badgeGlyphHanFont_;
     Line glyph(layout(mode->glyph, font));
-    pango_font_description_free(font);  // the layout keeps a copy
-    float x = (width - glyph.width) / 2, split = width * mode->fill;
+    // Centered by its ink, as on macOS: the line box leaves room above for ascenders, so a would sit low.
+    PangoRectangle ink;
+    pango_layout_get_extents(glyph.layout, &ink, nullptr);
+    float x = (width - static_cast<float>(2 * ink.x + ink.width) / PANGO_SCALE) / 2;
+    float y = (kBadgeSide - static_cast<float>(2 * ink.y + ink.height) / PANGO_SCALE) / 2;
+    float split = width * mode->fill;
     // 切換提示色: its own choice, the theme's, or the text color.
     int choice = settings_.get(Setting::kBadgeColor);
     uint32_t system = accentColor_.value_or(kNoColor);
@@ -1302,20 +1394,20 @@ void Panel::paintBadge() {
                                          : ThemeOf(choice, system, settings_.get(Setting::kCustomBadgeColor));
     uint32_t accent = choice == kMonochrome ? colors.text : light_ ? theme.lightAccentSoft : theme.accentSoft;
     cairo_save(cr);
-    RoundedRect(cr, 0.25, 0.25, width - 0.25, kBadgeSide - 0.25, badgeFades_ ? kWindowRadius : 0);
+    WindowOutline(cr, width, kBadgeSide, badgeFades_, 0.5);
     cairo_clip(cr);
     cairo_push_group(cr);
     SetColor(cr, accent);
     cairo_rectangle(cr, 0, 0, split, kBadgeSide);
     cairo_fill(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT);
-    glyph.draw(cr, x, 0, kBadgeSide);
+    glyph.draw(cr, x, y);
     cairo_pop_group_to_source(cr);
     cairo_paint(cr);
     cairo_rectangle(cr, split, 0, width - split, kBadgeSide);
     cairo_clip(cr);
     SetColor(cr, accent);
-    glyph.draw(cr, x, 0, kBadgeSide);
+    glyph.draw(cr, x, y);
     cairo_restore(cr);
   } else {
     Line line(layout(badgeLabel_, badgeFont_));
@@ -1324,6 +1416,353 @@ void Panel::paintBadge() {
   cairo_pop_group_to_source(cr);
   PaintGroup(cr, badge_->setOpacity(badgeAlpha_) ? 1 : badgeAlpha_);
   badge_->endPaint(cr);
+}
+
+}  // namespace ProjectKey
+
+namespace ProjectKey {
+
+namespace {
+
+// The macOS keyboard's colors (OnScreenKeyboardPanel.mm CurrentPalette): a color and its alpha.
+struct Tint {
+  uint32_t rgb;
+  float alpha = 1;
+};
+struct KeyboardPalette {
+  Tint background, surface, key, keyHover, keyFunction, keyFunctionHover, keyTone, keyEdge, keyLip;
+  Tint text, muted, subLabel, rule, edge, accent, soft;
+};
+
+KeyboardPalette KeyboardPaletteOf(bool light, const Theme& theme) {
+  namespace Osk = OskMetrics;
+  if (light) {
+    return {{Osk::Light::kBackground}, {Osk::Light::kSurface}, {Osk::Light::kKey}, {Osk::Light::kKeyHover},
+            {Osk::Light::kKeyFn}, {Osk::Light::kKeyFnHover}, {Osk::Light::kKeyTone}, {0x000000, 0.06f},
+            {0x000000, 0.16f}, {Light::kText}, {Light::kMuted}, {Osk::Light::kSubLabel}, {Light::kLine},
+            {0x000000, 0.12f}, {theme.accent}, {theme.lightAccentSoft}};
+  }
+  return {{kBackground}, {Osk::Dark::kSurface}, {Osk::Dark::kKey}, {Osk::Dark::kKeyHover}, {Osk::Dark::kKeyFn},
+          {Osk::Dark::kKeyFnHover}, {Osk::Dark::kKeyTone}, {0xffffff, 0.07f}, {0x000000, 0.38f}, {kText}, {kMuted},
+          {Osk::Dark::kSubLabel}, {kLine}, {0xffffff, 0.08f}, {theme.accent}, {theme.accentSoft}};
+}
+
+void SetTint(cairo_t* cr, Tint tint) { SetColor(cr, tint.rgb, tint.alpha); }
+
+void FillRounded(cairo_t* cr, float x, float y, float w, float h, float radius, Tint tint) {
+  RoundedRect(cr, x, y, x + w, y + h, radius);
+  SetTint(cr, tint);
+  cairo_fill(cr);
+}
+
+// The macOS panel's fonts: PingFang TC for regular text, the system font for heavier and the
+// monospaced one for numbers and key hints.
+enum class Face { kText, kMono };
+
+struct KeyboardText {
+  PangoLayout* layout;
+  float width, height;
+  KeyboardText(PangoContext* context, const std::string& text, float size, PangoWeight weight, Face face) {
+    PangoFontDescription* font = Font(face == Face::kMono ? kMonoFont : kTextFont, size, weight);
+    layout = pango_layout_new(context);
+    pango_layout_set_font_description(layout, font);
+    pango_layout_set_text(layout, text.data(), static_cast<int>(text.size()));
+    pango_font_description_free(font);
+    PangoRectangle logical;
+    pango_layout_get_extents(layout, nullptr, &logical);
+    width = static_cast<float>(logical.width) / PANGO_SCALE;
+    height = static_cast<float>(logical.height) / PANGO_SCALE;
+  }
+  ~KeyboardText() { g_object_unref(layout); }
+  KeyboardText(const KeyboardText&) = delete;
+  KeyboardText& operator=(const KeyboardText&) = delete;
+  void draw(cairo_t* cr, float x, float y, Tint tint) const {
+    SetTint(cr, tint);
+    cairo_move_to(cr, x, y);
+    pango_cairo_show_layout(cr, layout);
+  }
+  void drawCentered(cairo_t* cr, const DesktopKeyboard::Item& item, Tint tint, float dy = 0) const {
+    draw(cr, item.x + (item.w - width) / 2, item.y + (item.h - height) / 2 + dy, tint);
+  }
+};
+
+void DrawKeyboardButton(cairo_t* cr, PangoContext* context, const KeyboardPalette& p, const DesktopKeyboard& keys,
+                        const DesktopKeyboard::Item& item, bool hovered) {
+  using Hit = DesktopKeyboard::Hit;
+  if (hovered) FillRounded(cr, item.x, item.y, item.w, item.h, 5, p.keyHover);
+  Tint color = hovered ? p.text : p.muted;
+  std::string label = "✕";
+  if (item.kind == Hit::kLayoutSwitch) label = DesktopKeyboard::MetaFor(keys.page).switchLabel;
+  if (item.kind == Hit::kPin) {
+    label = keys.pinned ? "釘選" : "浮動";
+    if (keys.pinned && !hovered) color = p.soft;
+  }
+  KeyboardText(context, label, 11.5f, PANGO_WEIGHT_MEDIUM, Face::kText).drawCentered(cr, item, color);
+}
+
+void DrawKeyboardChevron(cairo_t* cr, const KeyboardPalette& p, const DesktopKeyboard& keys, const DesktopKeyboard::Item& item,
+                         bool hovered) {
+  if (hovered) FillRounded(cr, item.x, item.y, item.w, item.h, 7, p.keyHover);
+  float cx = item.x + item.w / 2, cy = item.y + item.h / 2, turn = keys.content->expanded ? -2 : 2;
+  cairo_move_to(cr, cx - 4, cy - turn);
+  cairo_line_to(cr, cx, cy + turn);
+  cairo_line_to(cr, cx + 4, cy - turn);
+  cairo_set_line_width(cr, 1.6);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  SetTint(cr, hovered ? p.text : p.muted);
+  cairo_stroke(cr);
+}
+
+void DrawKeyboardCandidate(cairo_t* cr, PangoContext* context, const KeyboardPalette& p, const DesktopKeyboard& keys,
+                           const DesktopKeyboard::Item& item, bool hovered) {
+  const PanelContent& content = *keys.content;
+  const bool selected = (item.row == content.selectedRow && item.index == content.selection) ||
+                        (content.selectedRow < 0 && item.row == 0 && item.index == content.selection);
+  const bool inDrawer = item.y >= keys.candidateTop() + OskMetrics::kCandRowHeight - 1;
+  std::optional<Tint> fill;
+  if (selected) fill = content.excluding ? Tint{kDanger} : p.accent;
+  else if (hovered) fill = p.keyHover;
+  else if (inDrawer) fill = p.key;
+  if (fill) FillRounded(cr, item.x, item.y, item.w, item.h, DesktopKeyboard::kCandidateRadius, *fill);
+  Tint color = selected ? Tint{0xffffff} : p.text;
+  if (inDrawer) {
+    KeyboardText(context, item.text, 17, PANGO_WEIGHT_NORMAL, Face::kText).drawCentered(cr, item, color);
+    return;
+  }
+  KeyboardText number(context, std::to_string(item.index + 1), DesktopKeyboard::kCandidateNumberSize, PANGO_WEIGHT_MEDIUM, Face::kMono);
+  KeyboardText word(context, item.text, DesktopKeyboard::kCandidateSize, PANGO_WEIGHT_NORMAL, Face::kText);
+  float x = item.x + DesktopKeyboard::kCandidatePadX, middle = item.y + item.h / 2;
+  number.draw(cr, x, middle - number.height / 2 + 1.5f, selected ? Tint{0xffffff, 0.74f} : p.muted);
+  word.draw(cr, x + number.width + 5, middle - word.height / 2, color);
+}
+
+void DrawKeyboardKey(cairo_t* cr, PangoContext* context, const KeyboardPalette& p, const DesktopKeyboard& keys,
+                     const DesktopKeyboard::Item& item, bool hovered) {
+  const OskKey& key = item.key;
+  const bool primary = key.action == OskKeyAction::kReturn && keys.composing();
+  const bool space = key.action == OskKeyAction::kSpace;
+  const bool comma = key.input == "，" || key.input == ",";
+  FillRounded(cr, item.x, item.y + 1.5f, item.w, item.h, OskMetrics::kKeyRadius, p.keyLip);
+  Tint fill = p.key;
+  if (primary) fill = hovered ? Tint{Mix(p.accent.rgb, 0xffffff, 0.10f)} : p.accent;
+  else if (hovered) fill = key.isFunction ? p.keyFunctionHover : p.keyHover;
+  else if (key.isTone) fill = p.keyTone;
+  else if (key.isFunction) fill = p.keyFunction;
+  FillRounded(cr, item.x, item.y, item.w, item.h, OskMetrics::kKeyRadius, fill);
+  RoundedRect(cr, item.x + 0.5, item.y + 0.5, item.x + item.w - 0.5, item.y + item.h - 0.5, OskMetrics::kKeyRadius - 0.5);
+  SetTint(cr, p.keyEdge);
+  cairo_set_line_width(cr, 1);
+  cairo_stroke(cr);
+  float size = 17, dy = 0;
+  PangoWeight weight = PANGO_WEIGHT_MEDIUM;
+  Tint color = p.text;
+  if (primary) {
+    size = 13.5f;
+    weight = PANGO_WEIGHT_SEMIBOLD;
+    color = {0xffffff};
+  } else if (key.isTone) {
+    size = 21;
+    dy = 3;
+  } else if (space) {
+    size = 13;
+    weight = PANGO_WEIGHT_NORMAL;
+    color = p.muted;
+  } else if (comma) {
+    size = 18;
+  } else if (key.isFunction) {
+    size = 13;
+  }
+  KeyboardText(context, key.label, size, weight, Face::kText).drawCentered(cr, item, color, dy);
+  if (!key.subLabel.empty()) {
+    KeyboardText sub(context, key.subLabel, 9.5f, PANGO_WEIGHT_MEDIUM, Face::kMono);
+    sub.draw(cr, item.x + item.w - sub.width - 5, item.y + item.h - sub.height - 2, p.subLabel);
+  }
+}
+
+void DrawKeyboardItem(cairo_t* cr, PangoContext* context, const KeyboardPalette& p, const DesktopKeyboard& keys,
+                      const DesktopKeyboard::Item& item, bool hovered) {
+  using Hit = DesktopKeyboard::Hit;
+  switch (item.kind) {
+    case Hit::kLayoutSwitch:
+    case Hit::kPin:
+    case Hit::kClose: return DrawKeyboardButton(cr, context, p, keys, item, hovered);
+    case Hit::kExpand: return DrawKeyboardChevron(cr, p, keys, item, hovered);
+    case Hit::kCandidate: return DrawKeyboardCandidate(cr, context, p, keys, item, hovered);
+    case Hit::kPunctuation:
+      if (hovered) FillRounded(cr, item.x, item.y, item.w, item.h, 7, p.keyHover);
+      KeyboardText(context, item.text, 16, PANGO_WEIGHT_NORMAL, Face::kText).drawCentered(cr, item, p.text);
+      return;
+    case Hit::kKey: return DrawKeyboardKey(cr, context, p, keys, item, hovered);
+    case Hit::kDrag:
+    case Hit::kNone: return;
+  }
+}
+
+}  // namespace
+
+void Panel::showKeyboard(fcitx::InputContext& ic, std::optional<bool> romanized) {
+  auto* screen = screenFor(ic);
+  if (!screen) return;
+  if (keyboardScreen_ != screen) {
+    hideKeyboard();
+    keyboardScreen_ = screen;
+    keyboard_ = screen->createWindow([this] { paintKeyboard(); }, [] {});
+    if (!keyboard_) {
+      keyboardScreen_ = nullptr;
+      return;
+    }
+    keyboard_->clicked = [this](int x, int y) {
+      DesktopKeyboard::Click click = keys_.click(x / keyboardScale_, y / keyboardScale_);
+      relayoutKeyboard();
+      using Hit = DesktopKeyboard::Hit;
+      bool forwarded = click.tap || click.kind == Hit::kCandidate || click.kind == Hit::kExpand || click.kind == Hit::kClose;
+      if (forwarded && keyboardClicked) keyboardClicked(click);
+    };
+    keyboard_->moved = [this](int x, int y) {
+      int hovered = x < 0 ? -1 : keys_.itemAt(x / keyboardScale_, y / keyboardScale_);
+      if (hovered == keys_.hovered) return;
+      keys_.hovered = hovered;
+      paintKeyboard();
+    };
+    keyboard_->needsCaret = false;
+  }
+  if (romanized) keys_.open(*romanized);
+  keyboardScale_ = screen->scale();
+  light_ = light();
+  theme_ = ThemeOf(settings_.get(Setting::kThemeColor), accentColor_.value_or(kNoColor), settings_.get(Setting::kCustomThemeColor));
+  relayoutKeyboard();
+  int width = static_cast<int>(std::ceil(OskMetrics::kPanelWidth * keyboardScale_));
+  int height = static_cast<int>(std::ceil(keys_.height() * keyboardScale_));
+  int x = screen->compositorPlaces() ? 0 : std::max(0, (screen->width() - width) / 2);
+  int y = screen->compositorPlaces() ? 160 : std::max(0, screen->height() - height - static_cast<int>(48 * keyboardScale_));
+  keyboard_->place({x, y, width, height});
+  keyboard_->map(ic);
+  paintKeyboard();
+}
+
+void Panel::hideKeyboard() {
+  if (keyboard_) keyboard_->unmap();
+  keys_.content.reset();
+}
+
+void Panel::setKeyboardContent(const std::optional<PanelContent>& content) {
+  if (!keyboardShown() || keys_.content == content) return;
+  keys_.content = content;
+  relayoutKeyboard();
+}
+
+void Panel::relayoutKeyboard() {
+  if (!keyboard_) return;
+  keys_.layout([this](const std::string& text, float size, bool mono) {
+    return KeyboardText(context_, text, size, mono ? PANGO_WEIGHT_MEDIUM : PANGO_WEIGHT_NORMAL, mono ? Face::kMono : Face::kText).width;
+  });
+  keys_.hovered = -1;
+  int height = static_cast<int>(std::ceil(keys_.height() * keyboardScale_));
+  if (keyboard_->mapped && height != keyboard_->frame.height) {
+    Frame frame = keyboard_->frame;
+    if (!keyboardScreen_->compositorPlaces()) frame.y = std::max(0, frame.y + frame.height - height);  // the bottom stays
+    frame.height = height;
+    keyboard_->place(frame);
+  }
+  paintKeyboard();
+}
+
+void Panel::paintKeyboard() {
+  if (!keyboard_ || !keyboard_->mapped) return;
+  cairo_t* cr = keyboard_->beginPaint();
+  if (!cr) return;
+  using namespace OskMetrics;
+  const KeyboardPalette p = KeyboardPaletteOf(light_, theme_);
+  const bool composing = keys_.composing();
+  setFontOptions(false);
+  pango_cairo_update_context(cr, context_);
+  cairo_save(cr);
+  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  cairo_set_source_rgba(cr, 0, 0, 0, 0);
+  cairo_paint(cr);
+  cairo_restore(cr);
+  cairo_save(cr);
+  cairo_scale(cr, keyboardScale_, keyboardScale_);
+  const float width = kPanelWidth, height = keys_.height();
+  const float radius = keyboardScreen_->composited() ? kCornerRadius : 0;
+
+  RoundedRect(cr, 0, 0, width, height, radius);
+  cairo_clip(cr);
+  SetTint(cr, p.background);
+  cairo_paint(cr);
+  const float candidateTop = keys_.candidateTop();
+  SetTint(cr, p.surface);
+  cairo_rectangle(cr, 0, candidateTop + kCandRowHeight, width, height - candidateTop - kCandRowHeight);
+  cairo_fill(cr);
+
+  auto rule = [&](float y) {
+    SetTint(cr, p.rule);
+    cairo_rectangle(cr, 0, y - 1, width, 1);
+    cairo_fill(cr);
+  };
+  drawKeyboardChrome(cr);
+  rule(kChromeHeight);
+  if (composing) {
+    drawKeyboardProof(cr);
+    rule(kChromeHeight + kProofHeight);
+  } else {
+    KeyboardText hint(context_, "滑鼠點擊開始輸入", 11.5f, PANGO_WEIGHT_NORMAL, Face::kText);
+    hint.draw(cr, width - 12 - hint.width, candidateTop + (kCandRowHeight - hint.height) / 2, p.muted);
+  }
+  rule(candidateTop + kCandRowHeight);
+  if (float drawer = keys_.drawerHeight()) rule(candidateTop + kCandRowHeight + drawer);
+
+  for (int i = 0; i < static_cast<int>(keys_.items.size()); i++) DrawKeyboardItem(cr, context_, p, keys_, keys_.items[i], i == keys_.hovered);
+
+  cairo_reset_clip(cr);
+  RoundedRect(cr, 0.5, 0.5, width - 0.5, height - 0.5, std::max(0.0f, radius - 0.5f));
+  SetTint(cr, p.edge);
+  cairo_set_line_width(cr, 1);
+  cairo_stroke(cr);
+  cairo_restore(cr);
+  keyboard_->endPaint(cr);
+}
+
+void Panel::drawKeyboardChrome(cairo_t* cr) {
+  using namespace OskMetrics;
+  const KeyboardPalette p = KeyboardPaletteOf(light_, theme_);
+  const DesktopKeyboard::PageMeta meta = DesktopKeyboard::MetaFor(keys_.page);
+  DesktopKeyboard::Item badge{DesktopKeyboard::Hit::kNone, 12, (kChromeHeight - 18) / 2, 18, 18};
+  FillRounded(cr, badge.x, badge.y, badge.w, badge.h, 5, p.accent);
+  KeyboardText(context_, meta.badge, 11, PANGO_WEIGHT_SEMIBOLD, Face::kText).drawCentered(cr, badge, {0xffffff});
+  KeyboardText title(context_, meta.title, 11.5f, PANGO_WEIGHT_NORMAL, Face::kText);
+  title.draw(cr, badge.x + badge.w + 7, (kChromeHeight - title.height) / 2, p.muted);
+}
+
+void Panel::drawKeyboardProof(cairo_t* cr) {
+  using namespace OskMetrics;
+  const KeyboardPalette p = KeyboardPaletteOf(light_, theme_);
+  const PanelContent& content = *keys_.content;
+  const float top = kChromeHeight;
+  float x = DesktopKeyboard::kProofPadX;
+  for (size_t i = 0; i < content.segments.size(); i++) {
+    const bool active = static_cast<int>(i) == content.activeSegment;
+    const bool doubtful = i < content.doubtful.size() && content.doubtful[i];
+    KeyboardText segment(context_, content.segments[i], 13.5f, PANGO_WEIGHT_NORMAL, Face::kText);
+    float y = top + (kProofHeight - segment.height) / 2;
+    segment.draw(cr, x, y, active ? p.soft : p.text);
+    if (active || doubtful) {
+      SetTint(cr, {p.soft.rgb, active ? 1 : 0.7f});
+      cairo_rectangle(cr, x + 1, y + segment.height + 2, std::max(segment.width - 2, 2.0f), 2);
+      cairo_fill(cr);
+    }
+    x += segment.width;
+  }
+  if (!content.pendingReading.empty()) {
+    KeyboardText reading(context_, content.pendingReading, 12, PANGO_WEIGHT_MEDIUM, Face::kText);
+    if (x > DesktopKeyboard::kProofPadX) x += 8;
+    DesktopKeyboard::Item pill{DesktopKeyboard::Hit::kNone, x, top + (kProofHeight - (reading.height + 4)) / 2, reading.width + 12, reading.height + 4};
+    FillRounded(cr, pill.x, pill.y, pill.w, pill.h, 4, p.surface);
+    reading.drawCentered(cr, pill, p.soft);
+  }
+  KeyboardText hint(context_, "點字選詞 · ⏎ 送出", 11, PANGO_WEIGHT_NORMAL, Face::kText);
+  hint.draw(cr, kPanelWidth - DesktopKeyboard::kProofPadX - hint.width, top + (kProofHeight - hint.height) / 2, p.muted);
 }
 
 }  // namespace ProjectKey

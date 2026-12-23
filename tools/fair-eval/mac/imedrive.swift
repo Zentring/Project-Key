@@ -2,7 +2,7 @@
 //
 //   ./build.sh                                          builds imedrive.app and imedrive-chat.app (../README.md)
 //   imedrive.app/Contents/MacOS/imedrive --list         enabled input sources: id, name (listing needs no bundle id)
-//   open -W -n imedrive.app --args --source <id> --rows <abs keys.tsv> --out <abs out.tsv> [--context] [--key-delay 25] [--commit return|none]
+//   open -W -n imedrive.app --args --source <id> --rows <abs keys.tsv> --out <abs out.tsv> [--context] [--key-delay 25] [--commit return|none] [--commit-wait 200]
 //
 // Run it as an app, not as a bare `swiftc -o imedrive` executable: an input method sees a bare executable as a client
 // without a bundle identifier, and some (善解 for one) then pause learning and do not read the text before the caret,
@@ -12,8 +12,10 @@
 // ASCII, the space bar for the first tone (run.py's to_keys). For every row the driver clears the view, puts
 // text_before before the caret when --context is given, selects the input source, posts each key as a real key-down
 // and key-up event to its own window (the path a keyboard takes: NSTextView -> NSTextInputContext -> the input
-// method), presses Return to commit what is still being composed, waits until nothing is marked and the text has
-// stopped changing, and writes id \t output \t ms. No candidate is ever chosen by hand.
+// method), waits until the text has not changed for 500 ms, presses Return to commit what is still being composed, waits
+// until the text has not changed for --commit-wait ms, and writes id \t output \t ms \t late. No candidate is ever chosen
+// by hand. Every tenth row then waits for 500 ms without a change as well: late is 0 when the text stayed the same and 1
+// when it still changed (the later text is the one written), and empty for the rows in between.
 //
 // Each row is written and flushed as it finishes; ids already in the out file are skipped, so a stopped run resumes.
 // Before each row the driver checks that its window is key and the input source is the one asked for; if either is
@@ -21,7 +23,7 @@
 import AppKit
 import Carbon
 
-let usage = "usage: imedrive --list | --source <id> --rows <keys.tsv> --out <out.tsv> [--context] [--key-delay ms] [--commit return|none]"
+let usage = "usage: imedrive --list | --source <id> --rows <keys.tsv> --out <out.tsv> [--context] [--key-delay ms] [--commit return|none] [--commit-wait ms]"
 
 // ANSI virtual key codes for the keys the Daqian layout uses.
 let keyCodes: [Character: UInt16] = [
@@ -99,8 +101,8 @@ final class Driver {
         }
     }
 
-    /// Waits until the text and what of it is marked (being composed) have not changed for 500 ms, at most 4 s.
-    func settle() {
+    /// Waits until the text and what of it is marked (being composed) have not changed for `quiet` ms, at most 4 s.
+    func settle(_ quiet: Double = 500) {
         func state() -> String { view.string + "\u{0}" + NSStringFromRange(view.markedRange()) }
         let start = Date()
         var last = state(), since = Date()
@@ -108,7 +110,7 @@ final class Driver {
             pump(10)
             let now = state()
             if now != last { last = now; since = Date() }
-            if Date().timeIntervalSince(since) >= 0.5 { return }
+            if Date().timeIntervalSince(since) >= quiet / 1000 { return }
         }
     }
 
@@ -124,7 +126,14 @@ final class Driver {
         return ok()
     }
 
-    func type(before: String, keys: String, delay: Double, commit: Bool) -> String {
+    /// What the view holds after `before`, as one line.
+    func typed(after before: String) -> String {
+        var out = view.string
+        if out.hasPrefix(before) { out.removeFirst(before.count) }
+        return out.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\t", with: " ")
+    }
+
+    func type(before: String, keys: String, delay: Double, commit: Bool, commitWait: Double) -> String {
         view.inputContext?.discardMarkedText()
         view.string = before
         view.setSelectedRange(NSRange(location: (before as NSString).length, length: 0))
@@ -137,11 +146,11 @@ final class Driver {
         if commit {
             settle()
             if view.hasMarkedText() { post(returnKey); pump(delay) }
+            settle(commitWait)
+        } else {
+            settle()
         }
-        settle()
-        var out = view.string
-        if out.hasPrefix(before) { out.removeFirst(before.count) }
-        return out.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\t", with: " ")
+        return typed(after: before)
     }
 }
 
@@ -161,6 +170,7 @@ guard let source = arg("--source"), let rowsPath = arg("--rows"), let outPath = 
 }
 let delay = Double(arg("--key-delay") ?? "25")!
 let commit = (arg("--commit") ?? "return") == "return"
+let commitWait = Double(arg("--commit-wait") ?? "200")!
 let withContext = CommandLine.arguments.contains("--context")
 
 let driver = Driver()
@@ -171,7 +181,7 @@ let lines = try! String(contentsOfFile: rowsPath, encoding: .utf8).split(separat
 // A run stopped earlier left its finished rows here: keep them and type only the rest.
 let previous = (try? String(contentsOfFile: outPath, encoding: .utf8)) ?? ""
 let done = Set(previous.split(separator: "\n").dropFirst().map { String($0.prefix(while: { $0 != "\t" })) })
-if previous.isEmpty { FileManager.default.createFile(atPath: outPath, contents: "id\toutput\tms\n".data(using: .utf8)) }
+if previous.isEmpty { FileManager.default.createFile(atPath: outPath, contents: "id\toutput\tms\tlate\n".data(using: .utf8)) }
 let out = FileHandle(forWritingAtPath: outPath)!
 out.seekToEndOfFile()
 if !done.isEmpty { FileHandle.standardError.write("resuming: \(done.count) rows already in \(outPath)\n".data(using: .utf8)!) }
@@ -183,10 +193,19 @@ for (n, line) in lines.enumerated() {
         FileHandle.standardError.write(msg.data(using: .utf8)!)
         exit(3)
     }
+    let before = withContext ? f[1] : ""
     let t0 = Date()
-    let text = driver.type(before: withContext ? f[1] : "", keys: f[2], delay: delay, commit: commit)
+    var text = driver.type(before: before, keys: f[2], delay: delay, commit: commit, commitWait: commitWait)
     let ms = Int(Date().timeIntervalSince(t0) * 1000)
-    out.write("\(f[0])\t\(text)\t\(ms)\n".data(using: .utf8)!)
+    // The check on --commit-wait (PROTOCOL.md section 7.4): would the wait of 500 ms have read another text?
+    var late = ""
+    if n % 10 == 0 {
+        driver.settle()
+        let after = driver.typed(after: before)
+        late = after == text ? "0" : "1"
+        text = after
+    }
+    out.write("\(f[0])\t\(text)\t\(ms)\t\(late)\n".data(using: .utf8)!)
     out.synchronizeFile()
     if n % 50 == 0 { FileHandle.standardError.write("\(n)/\(lines.count) \(f[0]) \(text)\n".data(using: .utf8)!) }
 }

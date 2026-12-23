@@ -28,19 +28,21 @@ FOUNDATION_EXPORT NSColor *PKThemePresetColor(NSInteger choice);
 @property(nonatomic) BOOL showsProof;
 @property(nonatomic, copy, nullable) NSString *spelling;  // a line over the proof row: the letters typed
 @property(nonatomic) CGFloat textSize;  // points of the text being typed into; 0 when the app does not say
-@property(nonatomic, copy, nullable) NSString *keyHint;  // a key drawn as a keycap at the end of the proof row
+@property(nonatomic, copy, nullable) NSString *keyHint;  // a key and what it does, drawn as a keycap at the end of the proof row
 @property(nonatomic, copy, nullable) NSString *replacedText;  // struck out before the proof text, with an arrow
 // Visible rows of the candidate grid; nil hides the candidate area. Each row
 // holds `columns` columns, and a long candidate spans several.
 @property(nonatomic, copy, nullable) NSArray<NSArray<NSString *> *> *rows;
 @property(nonatomic) NSInteger columns;      // grid columns per row, 6 to PKMaxGridColumns
-@property(nonatomic) NSInteger selectedRow;  // index into rows; only this row carries the 1-9 labels
+@property(nonatomic) NSInteger selectedRow;  // index into rows; only this row carries the labels
+@property(nonatomic, copy) NSString *labels;  // the selected row's labels, a key each in column order
 @property(nonatomic) NSInteger selection;    // index within the selected row
 @property(nonatomic, copy, nullable) NSString *pageLabel;               // "1/3", nil for a single page
 @property(nonatomic) BOOL expanded;  // several rows unfold; otherwise a page label means ↓ unfolds them
 @property(nonatomic) BOOL gridAligned;  // candidates sit on the grid's columns, the window as wide as the grid: expanded, or 固定 row width
 @property(nonatomic) BOOL excluding;  // the selection is drawn as a warning: Delete again excludes it
 @property(nonatomic) BOOL vertical;   // 直式: the one row shown stands as a column, a candidate per line
+@property(nonatomic) BOOL transient;  // hint auto-fades like the badge
 @end
 
 extern const NSInteger PKMaxGridColumns;
@@ -49,7 +51,7 @@ extern const NSInteger PKMaxGridColumns;
 + (instancetype)shared;
 // Grid columns `candidate` takes, 1 to PKMaxGridColumns.
 + (NSInteger)columnsSpannedBy:(NSString *)candidate;
-// lineRect is the anchor line in screen coordinates (composition start, or caret/active segment when wrapped).
+// lineRect is the insertion point in screen coordinates.
 - (void)show:(PKPanelContent *)content below:(NSRect)lineRect;
 // The proof window sits beyond the candidates, or next to the input line when rows is nil.
 + (instancetype)proof;
@@ -74,6 +76,9 @@ extern const NSInteger PKMaxGridColumns;
 @interface PKModeIndicator : NSObject
 + (instancetype)shared;
 - (void)show:(NSString *)label below:(NSRect)lineRect;
+- (void)hide;
+@property(nonatomic, readonly, getter=isVisible) BOOL visible;
+@property(nonatomic, readonly) NSRect frame;
 // Dictation (DictationView) in the badge's place: the bars at levels (none while transcribing), then
 // the label. It stays, changing with each call, until hideDictation fades it out.
 - (void)showDictationLevels:(NSArray<NSNumber *> *)levels label:(NSString *)label below:(NSRect)lineRect;

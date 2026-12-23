@@ -32,17 +32,7 @@ MCB_SRC="
   $MCB/Source/Engine/Mandarin/Mandarin.cpp
   $MCB/Source/Engine/gramambular2/reading_grid.cpp
 "
-CORE_SRC="
-  ../../core/engine/Composer.cpp
-  ../../core/engine/Reading.cpp
-  ../../core/engine/Bigram.cpp
-  ../../core/engine/CharModel.cpp
-  ../../core/engine/SentenceModel.cpp
-  ../../core/engine/PersonalModel.cpp
-  ../../core/engine/UserChoices.cpp
-  ../../core/engine/MixedWords.cpp
-  ../../core/engine/InputMacro.cpp
-"
+CORE_SRC=$(find ../../core/engine/engines ../../core/engine/model -name '*.cpp')
 
 # shellcheck disable=SC2086
 em++ -std=c++20 -O2 \
@@ -55,7 +45,7 @@ em++ -std=c++20 -O2 \
   -s MAXIMUM_MEMORY=4GB \
   -s EXPORTED_RUNTIME_METHODS='["ccall","cwrap","UTF8ToString","FS"]' \
   --preload-file "$DATA@/data.txt" \
-  --preload-file "../../core/data/mixed-words.txt@/mixed-words.txt" \
+  --preload-file "../../core/data/mixed-words@/mixed-words" \
   -o dist/projectkey.js
 
 cp index.html dist/index.html

@@ -1,4 +1,4 @@
-// Trains the character trigram model (core/engine/CharModel.h).
+// Trains the character trigram model (core/engine/model/CharModel.h).
 // Usage: chars <min count> <output> < text
 // Counts characters, pairs and triples inside each run of Han characters, its
 // start and end included, and keeps the pairs and triples seen at least
@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "CharModel.h"
+#include "model/CharModel.h"
 
 namespace {
 

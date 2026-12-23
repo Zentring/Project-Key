@@ -3,44 +3,36 @@
 #import <InputMethodKit/InputMethodKit.h>
 
 #import "CandidatePanel.h"
-#import "ProjectKey-Swift.h"
 #import "SettingsWindow.h"
-#include "Composer.h"
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "engines/Composer.h"
 #include "DiagLog.h"
-#include "MixedWords.h"
-#include "UserChoices.h"
+#include "InputSourceRegistration.h"
+#include "model/MixedWords.h"
+#include "model/UserChoices.h"
 
-// The settings preview's models: the bundled ones, with nothing newer downloaded.
-@interface PKPreviewModels : NSObject <PKModels>
-@end
-
-@implementation PKPreviewModels
-- (NSString *)version {
-  NSString *path = [NSBundle.mainBundle pathForResource:@"models-version" ofType:@"txt"];
-  NSString *text = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
-  return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+// Whether Project Key is already an enabled input source, checked without loading SwiftUI.
+// Only the input method itself counts: its Bopomofo mode reads enabled before it is added.
+static bool IsInputSourceEnabled(NSString *bundleID) {
+  if (!bundleID.length) return true;
+  NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID : bundleID};
+  CFArrayRef list = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true);
+  if (!list) return false;
+  bool enabled = false;
+  CFIndex count = CFArrayGetCount(list);
+  for (CFIndex i = 0; i < count; i++) {
+    TISInputSourceRef source = (TISInputSourceRef)CFArrayGetValueAtIndex(list, i);
+    CFBooleanRef flag = (CFBooleanRef)TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled);
+    if (flag && CFBooleanGetValue(flag)) {
+      enabled = true;
+      break;
+    }
+  }
+  CFRelease(list);
+  return enabled;
 }
-- (BOOL)loaded {
-  return [NSBundle.mainBundle pathForResource:@"bigram" ofType:@"bin"] && [NSBundle.mainBundle pathForResource:@"chars" ofType:@"bin"];
-}
-- (NSURL *)downloads {
-  return [NSURL fileURLWithPath:NSTemporaryDirectory()];
-}
-- (BOOL)reload {
-  return NO;
-}
-- (BOOL)advancedSupported {
-  return NO;
-}
-- (NSString *)speechVersionIn:(NSString *)folder {
-  return @"";
-}
-- (NSURL *)speechDownloadsIn:(NSString *)folder {
-  return [NSURL fileURLWithPath:NSTemporaryDirectory()];
-}
-- (void)reloadAdvanced {
-}
-@end
 
 // Opening the running input method again (from Spotlight or Finder) shows the settings, which
 // stay reachable when the input menu is gone, for example after the source was removed.
@@ -56,65 +48,39 @@
 }
 @end
 
-// Opened from where its zip was unpacked (Downloads, or the read-only copy Gatekeeper runs it
-// from), the input method installs itself and the settings app it carries in Contents/Helpers as
-// the pkg and install.sh do: an input method runs only from an Input Methods folder. True when it
-// was outside one, and this process is done.
+// Let macOS Installer write to the two installation directories outside the sandbox.
 static bool InstallFromOutside(NSBundle *bundle) {
   NSString *path = bundle.bundleURL.URLByStandardizingPath.path;
-  NSString *home = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Input Methods/"];
-  if ([path hasPrefix:home] || [path hasPrefix:@"/Library/Input Methods/"]) return false;
+  NSString *home = [PKAccountHome() stringByAppendingPathComponent:@"Library/Input Methods"];
+  if ([path hasPrefix:[home stringByAppendingString:@"/"]] || [path hasPrefix:@"/Library/Input Methods/"]) return false;
   [NSApplication sharedApplication];
   [NSApp activateIgnoringOtherApps:YES];
   NSAlert *ask = [[NSAlert alloc] init];
-  ask.messageText = @"將 Project Key 安裝到輸入法資料夾？";
-  [ask addButtonWithTitle:@"安裝"];
+  ask.messageText = @"下載 Project Key 安裝程式？";
+  ask.informativeText = @"請打開下載的 .pkg 檔，依照指示安裝輸入法和設定 App。";
+  [ask addButtonWithTitle:@"下載"];
   [ask addButtonWithTitle:@"取消"];
-  if ([ask runModal] != NSAlertFirstButtonReturn) return true;
-
-  NSFileManager *files = NSFileManager.defaultManager;
-  NSURL *settings = [bundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Project Key 設定.app" isDirectory:YES];
-  NSString *settingsID = [NSBundle bundleWithURL:settings].bundleIdentifier;
-  // A running copy keeps the old binary loaded, as install.sh's pkill says.
-  for (NSString *identifier in @[ bundle.bundleIdentifier, settingsID ?: @"" ]) {
-    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier]) {
-      if (app.processIdentifier != getpid()) kill(app.processIdentifier, SIGTERM);
-    }
+  if ([ask runModal] == NSAlertFirstButtonReturn) {
+    NSString *version = bundle.infoDictionary[@"CFBundleShortVersionString"];
+    NSString *url = [NSString stringWithFormat:@"https://github.com/KoukeNeko/Project-Key/releases/download/v%@/ProjectKey-%@-macos.pkg", version, version];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
   }
-  NSString *applications = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
-  NSURL *dest = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"ProjectKey.app"] isDirectory:YES];
-  NSURL *settingsDest = [NSURL fileURLWithPath:[applications stringByAppendingPathComponent:settings.lastPathComponent] isDirectory:YES];
-  NSError *error = nil;
-  [files removeItemAtURL:dest error:nil];  // none there yet, or the old copy
-  [files removeItemAtURL:settingsDest error:nil];
-  bool copied = [files createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:&error] &&
-                [files copyItemAtURL:bundle.bundleURL toURL:dest error:&error] &&
-                (!settingsID || ([files createDirectoryAtPath:applications withIntermediateDirectories:YES attributes:nil error:&error] &&
-                                 [files copyItemAtURL:settings toURL:settingsDest error:&error]));
-  OSStatus status = copied ? TISRegisterInputSource((__bridge CFURLRef)dest) : noErr;
-  if (!copied || status != noErr) {
-    NSAlert *failed = [[NSAlert alloc] init];
-    failed.messageText = @"無法安裝";
-    failed.informativeText = copied ? [NSString stringWithFormat:@"無法註冊輸入法（%d）", (int)status] : error.localizedDescription;
-    [failed runModal];
-    return true;
-  }
-  // As the Homebrew cask does: the system starts an input method only once it is out of quarantine.
-  NSTask *unquarantine = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/xattr"
-                                                  arguments:@[ @"-dr", @"com.apple.quarantine", dest.path, settingsDest.path ]];
-  [unquarantine waitUntilExit];
-  NSTask *open = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/open" arguments:@[ @"-g", dest.path ]];
-  [open waitUntilExit];
   return true;
 }
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     NSBundle *bundle = NSBundle.mainBundle;
-    // `ProjectKey --register` makes the installed bundle known to the system,
-    // so it appears under System Settings > Keyboard > Input Sources.
+    // `ProjectKey --register` is retained only for unsandboxed runs; inside App Sandbox it cannot
+    // update top-level or peer TIS caches, so fail loudly and point to ProjectKeyRegister.
     if (argc > 1 && strcmp(argv[1], "--register") == 0) {
-      OSStatus status = TISRegisterInputSource((__bridge CFURLRef)bundle.bundleURL);
+      if (getenv("APP_SANDBOX_CONTAINER_ID") != nullptr) {
+        fprintf(stderr,
+                "ProjectKey --register cannot run inside App Sandbox; run "
+                "Contents/Helpers/ProjectKeyRegister instead.\n");
+        return 1;
+      }
+      OSStatus status = ProjectKey::RegisterInputSourceAndRefreshCaches(bundle, bundle.bundleURL);
       if (status != noErr) fprintf(stderr, "TISRegisterInputSource failed: %d\n", (int)status);
       return status == noErr ? 0 : 1;
     }
@@ -168,8 +134,10 @@ int main(int argc, const char *argv[]) {
       }
       // 3. MixedWords & official casing.
       ProjectKey::MixedWords mixed;
-      NSString *mixedPath = [resDir stringByAppendingPathComponent:@"mixed-words.txt"];
-      mixed.load(mixedPath.fileSystemRepresentation);
+      NSString *mixedPath = [resDir stringByAppendingPathComponent:@"mixed-words"];
+      if (!mixed.load(mixedPath.fileSystemRepresentation)) {
+        mixed.load([resDir stringByAppendingPathComponent:@"mixed-words.txt"].fileSystemRepresentation);
+      }
       auto cpMatches = mixed.matches("cp", "ㄓˊ");
       auto gptCase = mixed.officialCase("chatgpt");
       if (cpMatches.empty() || cpMatches[0] != "CP值" || !gptCase || *gptCase != "ChatGPT") {
@@ -242,7 +210,7 @@ int main(int argc, const char *argv[]) {
       [[PKCandidatePanel pngForContent:content proofBelow:NO] writeToFile:[dir stringByAppendingPathComponent:@"plain.png"] atomically:YES];
       content.segments = @[ @"我好" ];
       content.caret = 2;
-      content.keyHint = @"⇥";
+      content.keyHint = @"⇥ 轉換";
       content.replacedText = @"ji3cl3";
       [[PKCandidatePanel pngForContent:content proofBelow:NO] writeToFile:[dir stringByAppendingPathComponent:@"hint.png"] atomically:YES];
       // Typing a syllable without a tone: the guess marked in the sentence and in the row below.
@@ -259,28 +227,20 @@ int main(int argc, const char *argv[]) {
       content.segments = @[ @"ja" ];
       content.activeSegment = -1;
       content.caret = 2;
-      content.keyHint = @"⇥";
+      content.keyHint = @"⇥ 轉換";
       content.replacedText = @"我ㄇ";
       content.rows = @[ @[ @"我們", @"我沒", @"外面", @"文明" ] ];
       content.selection = 0;
       [[PKCandidatePanel pngForContent:content proofBelow:NO] writeToFile:[dir stringByAppendingPathComponent:@"typing-hint.png"] atomically:YES];
-      NSView *form = [PKSettingsForm makeViewWithClearChoices:^{
+      NSURL *settingsExec = [bundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Project Key 設定.app/Contents/MacOS/ProjectKeySettings"];
+      if (settingsExec && [NSFileManager.defaultManager isExecutableFileAtPath:settingsExec.path]) {
+        NSTask *preview = [NSTask launchedTaskWithLaunchPath:settingsExec.path arguments:@[ @"--preview", dir ]];
+        [preview waitUntilExit];
       }
-                                                       models:[[PKPreviewModels alloc] init]];
-      NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, form.fittingSize.width, form.fittingSize.height)
-                                                     styleMask:NSWindowStyleMaskBorderless
-                                                       backing:NSBackingStoreBuffered
-                                                         defer:NO];
-      window.contentView = form;
-      [form layoutSubtreeIfNeeded];
-      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
-      NSBitmapImageRep *rep = [form bitmapImageRepForCachingDisplayInRect:form.bounds];
-      [form cacheDisplayInRect:form.bounds toBitmapImageRep:rep];
-      [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[dir stringByAppendingPathComponent:@"settings.png"] atomically:YES];
-      [PKWelcome previewInto:dir models:[[PKPreviewModels alloc] init]];
       return 0;
     }
     if (InstallFromOutside(bundle)) return 0;
+    PKEnableStorage();
     NSString *connection = bundle.infoDictionary[@"InputMethodConnectionName"];
     IMKServer *server = [[IMKServer alloc] initWithName:connection bundleIdentifier:bundle.bundleIdentifier];
     if (!server) {
@@ -289,12 +249,12 @@ int main(int argc, const char *argv[]) {
     }
     [NSApplication sharedApplication];
     [PKSettingsWindow registerDefaults];
-    // Start Tab interception observers at launch so Project Key 設定.app can query or request
+    // Start microphone and Tab observers at launch so Project Key 設定.app can query or request
     // permissions even before the first IMK typing session initializes SharedEnvironment().
-    PKStartTabInterceptService();
+    PKStartInputServices();
     PKAppDelegate *delegate = [[PKAppDelegate alloc] init];  // NSApp holds its delegate weakly
     NSApp.delegate = delegate;
-    [PKWelcome showIfNeededWithModels:PKInputMethodModels()];
+    if (!IsInputSourceEnabled(bundle.bundleIdentifier)) PKLaunchSettingsApp(YES);
     [NSApp run];
   }
   return 0;

@@ -4,14 +4,15 @@
 #include <cstdint>
 #include <d2d1.h>
 #include <olectl.h>
-#include <shellapi.h>
 #include <string>
+#include <vector>
 #include <dwrite.h>
 #include <wrl/client.h>
 
 #include "Common/Layout.h"
 #include "Common/Win.h"
-#include "InputMenu.h"
+#include "common/InputMenu.h"
+#include "common/InterfaceMessages.h"
 #include "TextService/Globals.h"
 #include "TextService/TextService.h"
 
@@ -20,42 +21,9 @@ using Microsoft::WRL::ComPtr;
 namespace ProjectKey {
 
 namespace {
-
 constexpr DWORD kSinkCookie = 1;
 // The taskbar's input mode item; the SDK documents it but declares it in no header.
 constexpr GUID kInputModeItem = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
-
-// Opens a file of the user's words in their editor, made first with its header when missing, as
-// the settings app's 編輯… does (MainWindow.xaml.cs).
-void OpenUserFile(const wchar_t* name, const wchar_t* header) {
-  wchar_t local[MAX_PATH];
-  DWORD length = GetEnvironmentVariableW(L"PROJECTKEY_DATA_DIR", local, MAX_PATH);  // as Server.cpp UserData
-  bool overridden = length > 0 && length < MAX_PATH;
-  if (!overridden) length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-  if (length == 0 || length >= MAX_PATH) return;
-  std::wstring folder = std::wstring(local, length) + (overridden ? L"" : L"\\Project Key");
-  std::wstring file = folder + L"\\" + name;
-  if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    CreateDirectoryW(folder.c_str(), nullptr);
-    HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return;
-    std::string text = Narrow(header);  // UTF-8 without a BOM, as the engine reads it
-    DWORD written;
-    WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
-    CloseHandle(handle);
-  }
-  ShellExecuteW(nullptr, L"open", file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-void EditPhrases() {
-  OpenUserFile(L"phrases.txt",
-               L"# 每行一個詞：詞、空白、注音或拼音\n# 音節以 - 連接，中間不留空白\n# 注音一聲不標；其他聲調寫在音節後，輕聲寫 ˙（ㄉㄜ˙）\n# 拼音依目前選用的方案；聲調寫成音節後的 1 到 5（輕聲寫 5），不寫則不限聲調\n# 例：小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ，或 小鍵 xiao3-jian4\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n");
-}
-
-void EditExcluded() {
-  OpenUserFile(L"exclude-phrases.txt",
-               L"# 每行一個不要出現的詞：詞、空白、注音或拼音，格式同自訂詞\n# 選字時按 Delete 也會加到這裡\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n");
-}
 
 // Whether the taskbar is light, where the icon has to be dark.
 bool LightTaskbar() {
@@ -121,7 +89,8 @@ HICON MakeIcon(const wchar_t* label, bool fullWidth) {
       }
     }
   }
-  HBITMAP mask = CreateBitmap(side, side, 1, 1, nullptr);
+  std::vector<uint8_t> maskBits(static_cast<size_t>((side + 15) / 16) * 2 * side, 0);
+  HBITMAP mask = CreateBitmap(side, side, 1, 1, maskBits.data());
   ICONINFO iconInfo{TRUE, 0, 0, mask, color};
   HICON icon = CreateIconIndirect(&iconInfo);
   DeleteObject(mask);
@@ -179,10 +148,23 @@ STDMETHODIMP LangBarButton::GetStatus(DWORD* status) {
 }
 
 STDMETHODIMP LangBarButton::GetTooltipString(BSTR* tooltip) {
-  *tooltip = SysAllocString(
-      (std::wstring(englishMode_ ? L"英文" : japanese_ ? L"日文" : simplified_ ? L"簡體中文" : L"繁體中文") + (fullWidth_ ? L"，全形" : L"，半形") + L"（按 Shift 切換）")
-          .c_str());
+  const int language = InterfaceLanguageIndex();
+  auto tr = [language](const char* source) { return Widen(Interface::Translate(source, language)); };
+  auto mode = tr(englishMode_ ? "英文" : japanese_ ? "日文" : simplified_ ? "簡體中文" : "繁體中文");
+  *tooltip = SysAllocString((mode + L" · " + tr(fullWidth_ ? "全形" : "半形") + L" · " + tr("按 Shift 切換")).c_str());
   return *tooltip ? S_OK : E_OUTOFMEMORY;
+}
+
+// Without what opens the settings window on the secure desktop, where none is started.
+std::vector<MenuItem> LangBarButton::menuItems() const {
+  std::vector<MenuItem> items = InputMenu(simplifiedOffered_, simplified_, fullWidth_, release_, widthOffered_, true, FindWindowW(L"ProjectKey.Keyboard", nullptr) != nullptr);
+  if (service_ && service_->secure()) {
+    std::erase_if(items, [](const MenuItem& item) {
+      return item.command == MenuCommand::kSettings || item.command == MenuCommand::kEditPhrases ||
+             item.command == MenuCommand::kEditExcluded || item.command == MenuCommand::kUpdate;
+    });
+  }
+  return items;
 }
 
 STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT point, const RECT*) {
@@ -191,11 +173,12 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT point, const RECT*) 
     return S_OK;
   }
   HMENU menu = CreatePopupMenu();
-  for (const MenuItem& item : InputMenu(simplifiedOffered_, simplified_, fullWidth_, release_, widthOffered_)) {
+  const int language = InterfaceLanguageIndex();
+  for (const MenuItem& item : menuItems()) {
     if (item.command == MenuCommand::kSeparator) {
       AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     } else {
-      AppendMenuW(menu, MF_STRING | (item.checked ? MF_CHECKED : 0), static_cast<UINT>(item.command), Widen(item.title).c_str());
+      AppendMenuW(menu, MF_STRING | (item.checked ? MF_CHECKED : 0), static_cast<UINT>(item.command), Widen(Interface::FormatLabel(item.title, language)).c_str());
     }
   }
   HWND owner = GetForegroundWindow();
@@ -206,12 +189,14 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT point, const RECT*) 
 }
 
 STDMETHODIMP LangBarButton::InitMenu(ITfMenu* menu) {
-  for (const MenuItem& item : InputMenu(simplifiedOffered_, simplified_, fullWidth_, release_, widthOffered_)) {
+  if (!menu) return E_INVALIDARG;
+  const int language = InterfaceLanguageIndex();
+  for (const MenuItem& item : menuItems()) {
     if (item.command == MenuCommand::kSeparator) {
       menu->AddMenuItem(0, TF_LBMENUF_SEPARATOR, nullptr, nullptr, nullptr, 0, nullptr);
       continue;
     }
-    std::wstring title = Widen(item.title);
+    std::wstring title = Widen(Interface::FormatLabel(item.title, language));
     menu->AddMenuItem(static_cast<UINT>(item.command), item.checked ? TF_LBMENUF_CHECKED : 0, nullptr, nullptr, title.c_str(),
                       static_cast<ULONG>(title.size()), nullptr);
   }
@@ -222,11 +207,11 @@ STDMETHODIMP LangBarButton::InitMenu(ITfMenu* menu) {
 STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
   switch (static_cast<MenuCommand>(id)) {
     case MenuCommand::kEditPhrases:
-      EditPhrases();
+    case MenuCommand::kEditExcluded: {
+      const auto option = id == static_cast<UINT>(MenuCommand::kEditPhrases) ? L" --edit-phrases" : L" --edit-excluded";
+      if (!LaunchSettings(ModuleDirectory(gInstance), option) && service_) service_->showSettings();
       break;
-    case MenuCommand::kEditExcluded:
-      EditExcluded();
-      break;
+    }
     case MenuCommand::kUpdate:  // the settings window's 關於 installs it
     case MenuCommand::kSettings:
       if (service_) service_->showSettings();
@@ -236,6 +221,9 @@ STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
       break;
     case MenuCommand::kFullWidth:
       if (service_) service_->toggleFullWidth();
+      break;
+    case MenuCommand::kOnScreenKeyboard:
+      if (service_) service_->toggleKeyboard();
       break;
     case MenuCommand::kSeparator:
       break;

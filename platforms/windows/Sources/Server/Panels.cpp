@@ -1,6 +1,10 @@
+#include "DesktopKeyboard.h"
 #include "Server/Panels.h"
 
 #include <windows.h>
+#include <shellapi.h>
+#include <map>
+#include "common/InterfaceMessages.h"
 
 #include <algorithm>
 #include <deque>
@@ -26,7 +30,7 @@ constexpr UINT kWork = WM_APP;
 
 std::mutex gQueueLock;
 std::deque<std::function<void()>> gQueue;
-DWORD gThread = 0;
+HWND gWorkWindow = nullptr;
 
 // Only on the windows' thread.
 struct Windows {
@@ -45,11 +49,53 @@ struct Windows {
 Windows* gWindows = nullptr;
 
 void Run(std::function<void()> work) {
+  HWND target = gWorkWindow;
+  if (!target) return;
   {
     std::lock_guard lock(gQueueLock);
     gQueue.push_back(std::move(work));
   }
-  PostThreadMessageW(gThread, kWork, 0, 0);
+  if (!PostMessageW(target, kWork, 0, 0)) {
+    std::lock_guard lock(gQueueLock);
+    gQueue.clear();
+  }
+}
+
+constexpr UINT kStorageEvent = WM_APP + 1;
+constexpr UINT_PTR kRemoveIcon = 1;
+
+void RemoveStorageIcon(HWND hwnd) {
+  KillTimer(hwnd, kRemoveIcon);
+  NOTIFYICONDATAW icon{sizeof(icon)};
+  icon.hWnd = hwnd;
+  icon.uID = 1;
+  Shell_NotifyIconW(NIM_DELETE, &icon);
+}
+
+LRESULT CALLBACK WorkProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+  if (message == WM_TIMER && wParam == kRemoveIcon) {
+    RemoveStorageIcon(hwnd);
+    return 0;
+  }
+  if (message == kStorageEvent && (lParam == NIN_BALLOONUSERCLICK || lParam == WM_LBUTTONUP)) {
+    RemoveStorageIcon(hwnd);
+    LaunchSettings(ModuleDirectory(nullptr));
+    return 0;
+  }
+  if (message == kWork) {
+    for (;;) {
+      std::function<void()> work;
+      {
+        std::lock_guard lock(gQueueLock);
+        if (gQueue.empty()) break;
+        work = std::move(gQueue.front());
+        gQueue.pop_front();
+      }
+      work();
+    }
+    return 0;
+  }
+  return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
 // Keep the candidates closest to the text in either layout.
@@ -99,9 +145,6 @@ void Show(Windows& w, uint64_t connection, const std::vector<Protocol::Operation
   w.owner = owner;
   w.clicks = reinterpret_cast<HWND>(static_cast<uintptr_t>(place.clicks));
   HWND clicks = w.clicks;
-  w.candidates.clicked = [clicks](const Metrics::PanelHit& hit) {
-    if (clicks) PostMessageW(clicks, clickMessage, hit.kind, MAKELPARAM(hit.index, hit.row));
-  };
   bool scrolls = place.scrolls;
   w.candidates.scrolled = [clicks, scrolls](int rows) {
     if (clicks && scrolls) PostMessageW(clicks, clickMessage, Protocol::kScrolled, rows);
@@ -109,9 +152,14 @@ void Show(Windows& w, uint64_t connection, const std::vector<Protocol::Operation
   if (operations.empty()) {  // the document laid out again
     if (!anchor) return;
     if (w.candidates.visible() && w.candidates.content()) {
-      PanelContent content = *w.candidates.content();  // show() replaces it
-      content.showsProof = content.showsProof || w.proof.visible();  // split off into w.proof, which shows it
-      ShowPanel(w, content, *anchor, owner);
+      if (w.proof.visible() && w.proof.content()) {
+        PanelContent proof = *w.proof.content();
+        PanelContent rows = *w.candidates.content();
+        w.proof.showProof(proof, w.candidates, rows, *anchor, owner, w.appearance);
+      } else {
+        PanelContent content = *w.candidates.content();
+        w.candidates.show(content, *anchor, owner, w.appearance);
+      }
     }
     if (w.hint.visible() && w.hint.content()) {
       PanelContent content = *w.hint.content();
@@ -126,15 +174,33 @@ void Show(Windows& w, uint64_t connection, const std::vector<Protocol::Operation
   const Protocol::Operation* hint = nullptr;
   const Protocol::Operation* indicator = nullptr;
   const Protocol::Operation* dictation = nullptr;
+  bool hidPanel = false;
   for (const Protocol::Operation& o : operations) {
+    if (o.op == Protocol::Op::kHidePanel) hidPanel = true;
     if (o.op == Protocol::Op::kShowPanel || o.op == Protocol::Op::kHidePanel) panel = &o;
     if (o.op == Protocol::Op::kShowHint || o.op == Protocol::Op::kHideHint) hint = &o;
     if (o.op == Protocol::Op::kIndicator) indicator = &o;
     if (o.op == Protocol::Op::kDictation) dictation = &o;
   }
   // An app that draws the candidates itself (CandidateList) keeps the window hidden.
-  if (panel && panel->op == Protocol::Op::kShowPanel && anchor && !place.appDraws) {
-    ShowPanel(w, panel->panel, *anchor, owner);
+  if (panel && panel->op == Protocol::Op::kShowPanel && !place.appDraws) {
+    // A press or a queued click must not follow the index to another word.
+    w.candidates.cancelPress();
+    w.candidates.clicked = [clicks, id = place.reviewPanel](const Metrics::PanelHit& hit) {
+      if (clicks) PostMessageW(clicks, clickMessage, Protocol::ClickParam(hit.kind, id), MAKELPARAM(hit.index, hit.row));
+    };
+    const RECT* panelAnchor = anchor;
+    RECT fallback{};
+    if (!panelAnchor) {
+      fallback = FallbackAnchor(owner);
+      panelAnchor = &fallback;
+    }
+    if (hidPanel) {
+      w.candidates.hide();
+      w.proof.hide();
+      w.hint.hide();
+    }
+    ShowPanel(w, panel->panel, *panelAnchor, owner);
   } else if (panel) {
     w.candidates.hide();
     w.proof.hide();
@@ -143,6 +209,14 @@ void Show(Windows& w, uint64_t connection, const std::vector<Protocol::Operation
   // Placed from the candidate window, so after it.
   if (hint && hint->op == Protocol::Op::kShowHint && w.candidates.visible()) {
     w.hint.showBeside(hint->panel, w.proof.visible() ? w.proof : w.candidates, owner, w.appearance);
+  } else if (hint && hint->op == Protocol::Op::kShowHint && hint->panel.transient && !hint->panel.segments.empty()) {
+    const RECT* badgeAnchor = anchor;
+    RECT fallback{};
+    if (!badgeAnchor) {
+      fallback = FallbackAnchor(owner);
+      badgeAnchor = &fallback;
+    }
+    w.badge.show(Widen(hint->panel.segments[0]), *badgeAnchor, owner, nullptr, w.appearance);
   } else if (hint) {
     w.hint.hide();
   }
@@ -173,44 +247,81 @@ void Show(Windows& w, uint64_t connection, const std::vector<Protocol::Operation
   if (w.proof.visible()) w.badge.avoid(w.proof.frame());  // beside both windows
 }
 
-void ThreadMain() {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // UI Automation, for screen readers (CandidateWindow::announceSelection)
+void ThreadMain(HANDLE ready, HDESK desktop) {
+  if (!SetThreadDesktop(desktop)) {  // before the thread has any window, which would pin it elsewhere
+    SetEvent(ready);
+    return;
+  }
+  PrioritizeTypingThread();
+  HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // UI Automation, for screen readers (CandidateWindow::announceSelection)
   SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // windows at the apps' physical pixels
+  WNDCLASSEXW wc{sizeof(wc)};
+  wc.lpfnWndProc = WorkProc;
+  wc.hInstance = gInstance;
+  wc.lpszClassName = L"ProjectKeyPanelsWork";
+  RegisterClassExW(&wc);
+  gWorkWindow = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, gInstance, nullptr);
   Windows windows;
   gWindows = &windows;
-  MSG message;
-  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-    if (!message.hwnd && message.message == kWork) {
-      for (;;) {
-        std::function<void()> work;
-        {
-          std::lock_guard lock(gQueueLock);
-          if (gQueue.empty()) break;
-          work = std::move(gQueue.front());
-          gQueue.pop_front();
-        }
-        work();
-      }
-      continue;
+  SetEvent(ready);
+  if (gWorkWindow) {
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
     }
-    TranslateMessage(&message);
-    DispatchMessageW(&message);
+    DestroyWindow(gWorkWindow);
+    gWorkWindow = nullptr;
   }
+  gWindows = nullptr;
+  if (SUCCEEDED(coInit)) CoUninitialize();
 }
 
 }  // namespace
 
-void Start() {
+bool Start() {
   HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  std::thread([ready] {
-    MSG message;
-    PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // the queue PostThreadMessage needs
-    gThread = GetCurrentThreadId();
-    SetEvent(ready);
-    ThreadMain();
-  }).detach();
+  if (!ready) return false;
+  HDESK desktop = GetThreadDesktop(GetCurrentThreadId());
+  std::thread windows([ready, desktop] {
+    ThreadMain(ready, desktop);
+  });
   WaitForSingleObject(ready, INFINITE);
   CloseHandle(ready);
+  const bool started = gWorkWindow != nullptr;
+  // A failed thread still clears the globals on its way out, which would undo a retry that overtook it.
+  if (started) windows.detach();
+  else windows.join();
+  return started;
+}
+
+void NotifyStorageFailure(const char* category, const char* reason) {
+  Run([category, reason] {
+    // Saving a dirty model retries periodically. Rate-limit each issue on
+    // the UI thread so a failing disk cannot interrupt every composition.
+    static std::map<std::pair<std::string, std::string>, ULONGLONG> next;
+    auto& allowed = next[{category, reason}];
+    const auto now = GetTickCount64();
+    if (now < allowed) return;
+    const int language = InterfaceLanguageIndex();
+    const auto title = L"Project Key · " + Widen(Interface::Translate(category, language));
+    const auto body = Widen(Interface::Translate(reason, language));
+    NOTIFYICONDATAW icon{sizeof(icon)};
+    icon.hWnd = gWorkWindow;
+    icon.uID = 1;
+    icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    icon.hIcon = LoadIconW(nullptr, IDI_WARNING);
+    icon.uCallbackMessage = kStorageEvent;
+    wcsncpy_s(icon.szTip, title.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_ADD, &icon);
+    icon.uFlags |= NIF_INFO;
+    icon.dwInfoFlags = NIIF_WARNING;
+    wcsncpy_s(icon.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(icon.szInfo, body.c_str(), _TRUNCATE);
+    const bool sent = Shell_NotifyIconW(NIM_MODIFY, &icon);
+    allowed = now + (sent ? 300000 : 30000);
+    SetTimer(gWorkWindow, kRemoveIcon, 60000, nullptr);
+  });
 }
 
 void Place(uint64_t connection, std::vector<Protocol::Operation> operations, const Protocol::Place& place, int appearance,
@@ -236,6 +347,122 @@ void Hide(uint64_t connection) {
     w.badge.hide();
     w.shownFor = 0;
     w.clicks = nullptr;
+  });
+}
+
+namespace {
+DesktopKeyboard keyboard;
+HWND keyboardWindow = nullptr;
+
+// shortcut: an estimate of the candidates' width; the window shows none until it draws them as macOS does.
+float MeasureKeyboardText(const std::string& text, float size, bool) { return size * 0.6f * static_cast<float>(text.size()); }
+
+// A non-activating window leaves the foreground app and its TSF context in charge.
+void SendTap(const OskTapResult& tap) {
+  std::vector<INPUT> events;
+  auto key = [&](WORD vk, WORD scan, DWORD flags) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = vk;
+    input.ki.wScan = scan;
+    input.ki.dwFlags = flags;
+    events.push_back(input);
+  };
+  if (tap.hasKeyEvent) {
+    SHORT code = tap.keyEvent.key == Key::kBackspace ? VK_BACK :
+                 tap.keyEvent.key == Key::kReturn ? VK_RETURN : VkKeyScanW(Widen(tap.directText).front());
+    if (code == -1) return;
+    if (code & 0x100) key(VK_SHIFT, 0, 0);
+    key(LOBYTE(code), 0, 0);
+    key(LOBYTE(code), 0, KEYEVENTF_KEYUP);
+    if (code & 0x100) key(VK_SHIFT, 0, KEYEVENTF_KEYUP);
+  } else {
+    for (wchar_t ch : Widen(tap.directText)) {
+      key(0, ch, KEYEVENTF_UNICODE);
+      key(0, ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+    }
+  }
+  SendInput(static_cast<UINT>(events.size()), events.data(), sizeof(INPUT));
+}
+
+LRESULT CALLBACK KeyboardProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+  switch (message) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_DESTROY: keyboardWindow = nullptr; return 0;
+    case WM_LBUTTONDOWN: {
+      int x = LOWORD(lp), y = HIWORD(lp);
+      int at = keyboard.itemAt(static_cast<float>(x), static_cast<float>(y));
+      if (at >= 0 && keyboard.items[at].kind == DesktopKeyboard::Hit::kDrag) {
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
+        return 0;
+      }
+      DesktopKeyboard::Click click = keyboard.click(static_cast<float>(x), static_cast<float>(y));
+      if (click.kind == DesktopKeyboard::Hit::kClose) {
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      keyboard.layout(MeasureKeyboardText);
+      if (click.tap) SendTap(*click.tap);
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT paint{};
+      HDC dc = BeginPaint(hwnd, &paint);
+      auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+      SetDCBrushColor(dc, RGB(26, 31, 38));
+      RECT bounds{0, 0, static_cast<LONG>(OskMetrics::kPanelWidth), static_cast<LONG>(keyboard.height())};
+      FillRect(dc, &bounds, brush);
+      HFONT font = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
+      auto old = SelectObject(dc, font);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, RGB(255, 255, 255));
+      for (const auto& item : keyboard.items) {
+        RECT r{static_cast<LONG>(item.x), static_cast<LONG>(item.y), static_cast<LONG>(item.x + item.w), static_cast<LONG>(item.y + item.h)};
+        std::string label = item.kind == DesktopKeyboard::Hit::kKey ? item.key.label
+                          : item.kind == DesktopKeyboard::Hit::kClose ? "×"
+                          : item.kind == DesktopKeyboard::Hit::kLayoutSwitch ? DesktopKeyboard::MetaFor(keyboard.page).switchLabel
+                          : item.text;
+        if (label.empty()) continue;
+        if (item.kind == DesktopKeyboard::Hit::kKey) {
+          SetDCBrushColor(dc, RGB(54, 64, item.key.isFunction ? 102 : 74));
+          FillRect(dc, &r, brush);
+        }
+        DrawTextW(dc, Widen(label).c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+      }
+      SelectObject(dc, old);
+      DeleteObject(font);
+      EndPaint(hwnd, &paint);
+      return 0;
+    }
+  }
+  return DefWindowProcW(hwnd, message, wp, lp);
+}
+}  // namespace
+
+void ToggleKeyboard(bool romanized) {
+  Run([romanized] {
+    if (keyboardWindow) {
+      DestroyWindow(keyboardWindow);
+      return;
+    }
+    keyboard.open(romanized);
+    keyboard.layout(MeasureKeyboardText);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = KeyboardProc;
+    wc.hInstance = gInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"ProjectKey.Keyboard";
+    RegisterClassW(&wc);
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), &info);
+    RECT r = info.rcWork;
+    const int width = static_cast<int>(OskMetrics::kPanelWidth), height = static_cast<int>(keyboard.height());
+    keyboardWindow = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName,
+        L"Project Key", WS_POPUP, (r.left + r.right - width) / 2, r.bottom - height - 12,
+        width, height, nullptr, nullptr, gInstance, nullptr);
+    if (keyboardWindow) ShowWindow(keyboardWindow, SW_SHOWNOACTIVATE);
   });
 }
 

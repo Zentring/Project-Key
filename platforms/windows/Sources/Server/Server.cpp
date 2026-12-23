@@ -5,15 +5,16 @@
 #include <windows.h>
 #include <objbase.h>
 #include <sddl.h>
-#include <spellcheck.h>
 #include <winhttp.h>
 #include <winver.h>
-#include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <clocale>
 #include <cmath>
+#include <cstdio>
 #include <condition_variable>
 #include <cwctype>
 #include <deque>
@@ -28,95 +29,24 @@
 
 #include "Common/DictationKey.h"
 #include "Common/Layout.h"
+#include "Common/Process.h"
 #include "Common/Protocol.h"
 #include "Common/Win.h"
 #include "Server/Panels.h"
+#include "Server/RegistrySettings.h"
+#include "Server/Session.h"
 #ifdef PROJECTKEY_ADVANCED_MODEL
-#include "Microphone.h"
-#include "SpeechModel.h"
+#include "speech/Microphone.h"
+#include "speech/SpeechModel.h"
 #endif
-#include "Controller.h"
-#include "Models.h"
-#include "Update.h"
+#include "controller/Controller.h"
+#include "model/Models.h"
+#include "common/Update.h"
+#include "common/LearningFile.h"
 
-using Microsoft::WRL::ComPtr;
 using namespace ProjectKey;
 
 namespace {
-
-// Settings as DWORD values under HKCU\Software\ProjectKey, named as on macOS.
-class RegistrySettings : public Settings {
- public:
-  static std::optional<DWORD> readDword(const wchar_t* name) {
-    DWORD value = 0, size = sizeof(value);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS) {
-      return std::nullopt;
-    }
-    return value;
-  }
-
-  std::optional<int> stored(Setting setting) const override {
-    std::optional<DWORD> raw = readDword(Widen(Name(setting)).c_str());
-    if (!raw) return std::nullopt;
-    int value = static_cast<int>(*raw);
-    if (setting == Setting::kEmojiList && value != 0) {
-      DictationBinding emoji{kDefaultEmojiVk, kDefaultEmojiMods};
-      if (std::optional<DWORD> vk = readDword(kEmojiKeyValue); vk && *vk != 0) emoji.vk = *vk;
-      if (std::optional<DWORD> mods = readDword(kEmojiModifiersValue)) emoji.modifiers = *mods & kModMask;
-      if (!IsDefaultEmojiHotkey(emoji)) return 0;  // custom EmojiKey: ~ types ～ as normal punctuation
-    }
-    return value;
-  }
-  void set(Setting setting, int value) override {
-    DWORD v = static_cast<DWORD>(value);
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, Widen(Name(setting)).c_str(), REG_DWORD, &v, sizeof(v));
-  }
-};
-
-// Records what the controller does as reply operations.
-class Recorder : public Client {
- public:
-  Protocol::Reply reply;
-  std::string context;
-
-  void insertText(const std::string& text) override { add({Protocol::Op::kInsertText, text}); }
-  void setComposition(const Composition& composition) override {
-    Protocol::Operation o;
-    o.op = Protocol::Op::kSetComposition;
-    o.composition = composition;
-    add(std::move(o));
-  }
-  void showPanel(const PanelContent& content) override {
-    reply.columns = content.columns;
-    Protocol::Operation o;
-    o.op = Protocol::Op::kShowPanel;
-    o.panel = content;
-    add(std::move(o));
-  }
-  void hidePanel() override { add({Protocol::Op::kHidePanel}); }
-  void showHint(const PanelContent& content) override {
-    Protocol::Operation o;
-    o.op = Protocol::Op::kShowHint;
-    o.panel = content;
-    add(std::move(o));
-  }
-  void hideHint() override { add({Protocol::Op::kHideHint}); }
-  void showIndicator(const std::string& label) override { add({Protocol::Op::kIndicator, label}); }
-  void beep() override { add({Protocol::Op::kBeep}); }
-  std::string textBeforeCaret() override { return context; }
-  void showDictation(const DictationView& view) override {
-    Protocol::Operation o;
-    o.op = Protocol::Op::kDictation;
-    o.dictation = view;
-    add(std::move(o));
-  }
-  // Its connection carries out dictation's steps (Serve).
-  std::function<bool(DictationStep)> dictateStep;
-  bool dictate(DictationStep step) override { return dictateStep(step); }
-
- private:
-  void add(Protocol::Operation operation) { reply.operations.push_back(std::move(operation)); }
-};
 
 std::mutex gLock;  // the shared environment; held for each request
 // Each app's text service holds a connection, but so may any app in a sandbox, without limit: past
@@ -129,16 +59,6 @@ std::atomic<std::chrono::steady_clock::rep> gSettingsLaunched{0};
 Environment gEnvironment;
 RegistrySettings gSettings;
 std::unique_ptr<Layout::Fonts> gFonts;
-ComPtr<ISpellChecker> gSpellChecker;
-
-bool IsEnglish(const std::string& text) {
-  if (!gSpellChecker) return false;
-  std::wstring wide = Widen(text);
-  ComPtr<IEnumSpellingError> errors;
-  if (FAILED(gSpellChecker->Check(wide.c_str(), &errors))) return false;
-  ComPtr<ISpellingError> error;
-  return errors->Next(&error) == S_FALSE;  // no misspelled word
-}
 
 // Requests are a key and at most a little text before the caret; anything
 // bigger is not from the text service, and reading it all could exhaust memory.
@@ -150,9 +70,11 @@ bool ReadMessage(HANDLE pipe, std::string& message) {
   for (;;) {
     DWORD read = 0;
     BOOL ok = ReadFile(pipe, buffer, sizeof(buffer), &read, nullptr);
+    DWORD err = ok ? ERROR_SUCCESS : GetLastError();
     message.append(buffer, read);
+    if (message.size() > kMaxRequestBytes) return false;
     if (ok) return true;
-    if (GetLastError() != ERROR_MORE_DATA || message.size() > kMaxRequestBytes) return false;
+    if (err != ERROR_MORE_DATA) return false;
   }
 }
 
@@ -242,7 +164,7 @@ bool UseNewestModels() {
 }
 
 // Dictation (Request::kDictationKey, kDictated): the microphone records while the right Alt is held
-// in whichever app has it, and the speech model (core/engine/SpeechModel.h) the settings app
+// in whichever app has it, and the speech model (core/engine/speech/SpeechModel.h) the settings app
 // downloads transcribes on a thread of its own. Built without llama.cpp, there is never a model,
 // and the right Alt stays an Alt.
 #ifdef PROJECTKEY_ADVANCED_MODEL
@@ -254,6 +176,8 @@ class Dictation {
  public:
   // A connection's recording; text is set once it is transcribed.
   struct Job {
+    SpeechChoice selection;
+    bool loadFailed = false;
     std::vector<float> samples;
     std::vector<std::string> words;
     std::mutex lock;
@@ -263,36 +187,37 @@ class Dictation {
     static Dictation* dictation = new Dictation();  // its thread runs as long as the process
     return *dictation;
   }
-  bool loaded() const { return sampleRate_ > 0; }
-  // Still loading the model, after dictation was turned on or a download replaced it.
-  bool loading() const { return served_ < requests_; }
-  // Loads the newest download while dictation is on, or drops the model.
+  // Called under gLock. Only scan releases on enable or an explicit settings refresh.
+  SpeechChoice selected() const { return ChooseSpeechModel(gEnvironment, available_[0], available_[1]); }
   void reload(bool on) {
+    for (int i : {0, 1}) {
+      available_[i] = on && !UserData().empty() && !NewestDownload(UserData() + Widen(SpeechFolder(i))).empty();
+    }
     std::lock_guard lock(mutex_);
     on_ = on;
     reload_ = true;
-    requests_++;
-    wake_.notify_all();
+    warm_ = selected().model;
+    wake_.notify_one();
   }
-  // As dictation (Setting::kDictation) is turned on or off: the model takes about 1 GB, so it is
-  // loaded only while dictation is on.
   void turn(bool on) {
-    std::lock_guard lock(mutex_);
-    if (on == on_) return;
-    on_ = on;
-    reload_ = true;
-    requests_++;
-    wake_.notify_all();
+    {
+      std::lock_guard lock(mutex_);
+      if (on == on_) return;
+    }
+    reload(on);
   }
-  // false when the microphone cannot be opened.
-  bool record() {
 #ifdef PROJECTKEY_ADVANCED_MODEL
+  // From the microphone the settings app chose (its 麥克風), or the default; false when it cannot be opened.
+  bool record(int model) {
     std::lock_guard lock(microphoneLock_);
-    return loaded() && microphone_.start(sampleRate_);
-#else
-    return false;
-#endif
+    // Both encoders take 16 kHz. Record immediately while the worker warms a cold model.
+    if (model < 0 || !microphone_.start(kSpeechSampleRate, RegistryText("Microphone"))) return false;
+    std::lock_guard queueLock(mutex_);
+    warm_ = model;
+    wake_.notify_one();
+    return true;
   }
+#endif
   std::vector<float> stop() {
 #ifdef PROJECTKEY_ADVANCED_MODEL
     std::lock_guard lock(microphoneLock_);
@@ -321,56 +246,77 @@ class Dictation {
   void run() {
     for (;;) {
       std::unique_lock lock(mutex_);
-      wake_.wait(lock, [&] { return reload_ || !jobs_.empty(); });
-      if (reload_) {
-        reload_ = false;
-        bool on = on_;
-        unsigned served = requests_;
+      if (!wake_.wait_for(lock, std::chrono::minutes(5), [&] { return reload_ || warm_ >= 0 || !jobs_.empty(); })) {
         lock.unlock();
-        sampleRate_ = 0;  // not loaded while the model is being replaced or dropped
-        sampleRate_ = load(on);
-        served_ = served;
+#ifdef PROJECTKEY_ADVANCED_MODEL
+        if (last_ >= 0) models_[1 - last_].reset();
+#endif
         continue;
       }
-      std::shared_ptr<Job> job = jobs_.front().lock();
-      jobs_.pop_front();
+      bool reset = std::exchange(reload_, false);
+      bool enabled = on_;
+      std::shared_ptr<Job> job;
+      if (!jobs_.empty()) {
+        job = jobs_.front().lock();
+        jobs_.pop_front();
+      }
+      int id = std::exchange(warm_, -1);
+      if (job) id = job->selection.model;  // real work supersedes speculative preloading
       lock.unlock();
-      if (!job) continue;
       std::string text;
 #ifdef PROJECTKEY_ADVANCED_MODEL
-      if (model_) text = model_->transcribe(job->samples, job->words);
+      if (reset) {
+        models_ = {};
+        failed_ = {};
+      }
+      if (enabled && id >= 0) {
+        SpeechModel* model = ensure(id);
+        if (!model && job && job->selection.fallback >= 0) model = ensure(job->selection.fallback);
+        if (job) {
+          job->loadFailed = !model;
+          if (model) text = model->transcribe(job->samples, job->words);
+        }
+      }
 #endif
+      if (!job) continue;
       std::lock_guard answered(job->lock);
       job->text = std::move(text);
     }
   }
-  // The model's sample rate, 0 for none.
-  int load(bool on) {
 #ifdef PROJECTKEY_ADVANCED_MODEL
-    model_.reset();
-    if (!on || UserData().empty()) return 0;
-    std::filesystem::path folder = UserData() + Widen(SpeechFolder(gSettings.get(Setting::kSpeechModel)));
+  // Worker only. Retry broken downloads after a settings refresh instead of on every press.
+  SpeechModel* ensure(int id) {
+    if (failed_[id]) return nullptr;
+    if (!models_[id]) {
+      MEMORYSTATUSEX memory{};
+      memory.dwLength = sizeof(memory);
+      if (GlobalMemoryStatusEx(&memory) && memory.ullAvailPhys < (2ULL << 30)) models_[1 - id].reset();
+      load(id);
+    }
+    if (models_[id]) last_ = id;
+    else failed_[id] = true;
+    return models_[id].get();
+  }
+  void load(int id) {
+    std::filesystem::path folder = UserData() + Widen(SpeechFolder(id));
     std::filesystem::path dir = NewestDownload(folder);
-    if (dir.empty()) return 0;
+    if (dir.empty()) return;
     auto model = std::make_unique<SpeechModel>();
     int threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 8);
-    if (!model->load(Narrow(dir.wstring()), threads)) {
+    if (!model->load(Narrow(dir.wstring()), threads) || model->sampleRate() != kSpeechSampleRate) {
       Log(L"cannot load the speech model in " + dir.wstring());
-      return 0;
+      return;
     }
-    model_ = std::move(model);
+    models_[id] = std::move(model);
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
       if (entry.path().filename() < dir.filename() && entry.path().extension() != L".partial") std::filesystem::remove_all(entry.path(), error);
     }
-    return model_->sampleRate();
-#else
-    return 0;
-#endif
   }
+#endif
 
-  std::atomic<int> sampleRate_{0};
-  std::atomic<unsigned> requests_{0}, served_{0};  // loads asked for, and the one the model answers
+  bool available_[2]{};  // gLock
+  int warm_ = -1;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool reload_ = false, on_ = false;
@@ -378,7 +324,9 @@ class Dictation {
 #ifdef PROJECTKEY_ADVANCED_MODEL
   std::mutex microphoneLock_;
   Microphone microphone_;
-  std::unique_ptr<SpeechModel> model_;  // only the thread touches it
+  std::array<std::unique_ptr<SpeechModel>, 2> models_;  // worker only
+  std::array<bool, 2> failed_{};
+  int last_ = -1;
 #endif
 };
 
@@ -386,7 +334,7 @@ class Dictation {
 // sandbox can connect too, but cannot pose as it.
 bool FromSettings(HANDLE pipe) {
   ULONG client = 0;
-  return GetNamedPipeClientProcessId(pipe, &client) && SamePath(ProcessImage(client), ModuleDirectory(nullptr) + kSettingsExe);
+  return GetNamedPipeClientProcessId(pipe, &client) && SamePath(ProcessImage(client), ModuleDirectory(nullptr) + SettingsExe());
 }
 
 // Whether the other end of the pipe runs outside an app container at medium integrity or
@@ -440,183 +388,205 @@ bool IsChat(const std::wstring& program) {
                           L"whatsapp.root.exe", L"signal.exe", L"messenger.exe"});
 }
 
-void Serve(HANDLE pipe) {
-  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  Recorder recorder;
-  std::wstring program = ClientProgram(pipe);
-  bool plainApp = FromPlainApp(pipe);
-  bool personal = plainApp && !HoldsSecrets(program);
-  std::unique_ptr<Controller> controller;
-  {
+bool ExperimentFlag(const wchar_t* name) {
+  DWORD value = 0, size = sizeof(value);
+  return RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS &&
+         value == 1;
+}
+
+// One text service's end of the pipe: its Session, and what only the server serves.
+class Connection : public Session {
+ public:
+  explicit Connection(HANDLE pipe) : Connection(pipe, ClientProcess(pipe), ClientProgram(pipe), FromPlainApp(pipe)) {}
+
+  ~Connection() override {
     std::lock_guard lock(gLock);
-    controller = std::make_unique<Controller>(gEnvironment, recorder, personal);
-    controller->setApp(Narrow(program));
-    if (IsChat(program)) controller->setProfile(Composer::Profile::kChat);
-  }
-  std::shared_ptr<Dictation::Job> dictated;  // what it recorded, while it is transcribed
-  bool recording = false;                     // the microphone is this connection's
-  recorder.dictateStep = [&](DictationStep step) {
-    switch (step) {
-      case DictationStep::kRecord:
-        recording = Dictation::Shared().record();
-        return recording;
-      case DictationStep::kTranscribe:
-        recording = false;
-        dictated = std::make_shared<Dictation::Job>();
-        dictated->samples = Dictation::Shared().stop();
-        dictated->words = DictationWords(gEnvironment);
-        Dictation::Shared().ask(dictated);
-        return true;
-      case DictationStep::kCancel:
-        recording = false;
-        Dictation::Shared().stop();
-        dictated.reset();  // its answer, if one comes, goes nowhere
-        return true;
-    }
-    return false;
-  };
-  // Text services of version 5 on leave the windows to the server (Panels): what a reply shows waits
-  // here for the kPlace that says where.
-  static std::atomic<uint64_t> nextConnection{1};
-  uint64_t connection = nextConnection++;
-  std::vector<Protocol::Operation> unplaced;
-  ULONG clientProcess = 0;
-  GetNamedPipeClientProcessId(pipe, &clientProcess);
-  std::string bytes;
-  while (ReadMessage(pipe, bytes)) {
-    Protocol::Message message;
-    if (!Protocol::ReadMessage(bytes, message)) break;
-    std::string reply;
-    bool showSettings = false;
-    {
-      std::lock_guard lock(gLock);
-      recorder.reply = {};
-      recorder.context = message.context;
-      controller->setDeferredRerank(message.refines);
-      switch (message.type) {
-        case Protocol::Request::kKeyDown: recorder.reply.handled = controller->handleKey(message.key); break;
-        case Protocol::Request::kShift: controller->handleShift(message.down); break;
-        case Protocol::Request::kCapsLock: controller->handleCapsLock(); break;
-        case Protocol::Request::kOtherModifier: controller->handleOtherModifier(); break;
-        case Protocol::Request::kDeactivate: controller->deactivate(); break;
-        case Protocol::Request::kReset: controller->reset(); break;
-        case Protocol::Request::kClearChoices:
-          if (FromSettings(pipe)) ClearChoices(gEnvironment);
-          break;
-        case Protocol::Request::kReloadModels:
-          if (!FromSettings(pipe)) break;
-          if (!UseNewestModels()) Log(L"cannot load the downloaded models");
-          Dictation::Shared().reload(gSettings.flag(Setting::kDictation));  // after the speech model was downloaded or removed, or dictation toggled
-          break;
-        case Protocol::Request::kDictationKey:
-          // A sandboxed app has no microphone permission of its own, so it cannot have the server record for it.
-          if (!kDictates || !plainApp || !gSettings.flag(Setting::kDictation)) {
-            if (message.down) controller->handleOtherModifier();  // an ordinary Alt
-            break;
-          }
-          Dictation::Shared().turn(true);
-          recorder.reply.handled = true;
-          if (Dictation::Shared().loaded()) {
-            controller->dictationKey(message.down);
-          } else if (message.down) {
-            controller->dictationUnavailable(Dictation::Shared().loading());
-          }
-          break;
-        case Protocol::Request::kDictated: {
-          DictationState::Phase phase = gEnvironment.dictation.phase;
-          // Another app's press may have ended this one's recording.
-          recording = recording && (phase == DictationState::kHolding || phase == DictationState::kHandsFree);
-          if (recording) controller->dictationTick(Dictation::Shared().level());
-          if (dictated) {
-            std::optional<std::string> text;
-            {
-              std::lock_guard answered(dictated->lock);
-              text = dictated->text;
-            }
-            if (text) {
-              controller->insertDictation(*text);
-              dictated.reset();
-            }
-          }
-          recorder.reply.handled = recording || dictated;
-          break;
-        }
-        case Protocol::Request::kPause:
-        case Protocol::Request::kRanked:
-          break;  // retired: leaving both unhandled tells older text services to stop asking
-        case Protocol::Request::kToggleMode: controller->toggleMode(); break;
-        case Protocol::Request::kToggleSimplified:
-          // The shortcut or 簡體中文 is off: the app's Ctrl+Shift+F.
-          if (message.down && !(SwitchesScript(gSettings) && gSettings.flag(Setting::kSimplifiedToggle))) break;
-          controller->toggleSimplified();
-          recorder.reply.handled = true;
-          break;
-        case Protocol::Request::kToggleFullWidth: controller->toggleFullWidth(); break;
-        case Protocol::Request::kClickCandidate: controller->clickCandidate(message.row, message.index); break;
-        case Protocol::Request::kToggleGrid: controller->toggleGrid(); break;
-        case Protocol::Request::kScrollCandidates: controller->scrollCandidates(message.row); break;
-        case Protocol::Request::kShowMode:
-          controller->showMode();
-          Dictation::Shared().turn(gSettings.flag(Setting::kDictation));  // turned on or off in the settings since
-          break;
-        case Protocol::Request::kShowSettings: showSettings = true; break;  // after the lock, which every app's keys wait on
-        case Protocol::Request::kState: break;
-        case Protocol::Request::kPlace: {
-          // Clicks go only to a window of the app at the other end of the pipe.
-          DWORD owner = 0;
-          HWND clicks = reinterpret_cast<HWND>(static_cast<uintptr_t>(message.place.clicks));
-          if (clicks && (!GetWindowThreadProcessId(clicks, &owner) || owner != clientProcess)) message.place.clicks = 0;
-          Panels::Place(connection, std::exchange(unplaced, {}), message.place, gSettings.get(Setting::kAppearance),
-                        gSettings.get(Setting::kThemeColor), static_cast<uint32_t>(gSettings.get(Setting::kCustomThemeColor)));
-          break;
-        }
-        case Protocol::Request::kHideWindows: Panels::Hide(connection); break;
-        case Protocol::Request::kRefine: controller->refine(); break;
-      }
-      if (message.version >= Protocol::kFirstFramed) {
-        for (const Protocol::Operation& o : recorder.reply.operations) {
-          if (Panels::IsWindowOperation(o.op)) unplaced.push_back(o);
-        }
-      }
-      if (!gSettings.flag(Setting::kEnglishMode)) gEnvironment.englishMode = false;
-      recorder.reply.englishMode = EnglishModeActive(gEnvironment);
-      recorder.reply.widthOffered = gSettings.flag(Setting::kFullWidthToggle);
-      recorder.reply.fullWidth = gEnvironment.fullWidth;
-      recorder.reply.simplified = WritesSimplified(gEnvironment);
-      recorder.reply.simplifiedOffered = SwitchesScript(gSettings);
-      recorder.reply.romanized = RomanizationOf(KeyboardLayoutInUse(gEnvironment)) != Romanization::kNone;
-      recorder.reply.appearance = gSettings.get(Setting::kAppearance);
-      recorder.reply.themeColor = gSettings.get(Setting::kThemeColor);
-      recorder.reply.customThemeColor = static_cast<uint32_t>(gSettings.get(Setting::kCustomThemeColor));
-      recorder.reply.capsLockSwitch = SwitchesMode(gSettings, Setting::kCapsLockToggle);
-      recorder.reply.refine = controller->refinePending();
-      recorder.reply.japanese = JapaneseModeActive(gEnvironment);
-      if (gSettings.flag(Setting::kCheckForUpdates)) {  // turning it off takes the menu item away at once
-        std::lock_guard update(gUpdateLock);
-        recorder.reply.update = gUpdate;
-      }
-      reply = Protocol::WriteReply(recorder.reply, message.version);
-    }
-    if (showSettings) {
-      auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-      auto last = gSettingsLaunched.load();
-      if (now - last >= std::chrono::duration_cast<std::chrono::steady_clock::duration>(kSettingsInterval).count() &&
-          gSettingsLaunched.compare_exchange_strong(last, now)) {
-        LaunchSettings(ModuleDirectory(nullptr));
-      }
-    }
-    DWORD written = 0;
-    if (!WriteFile(pipe, reply.data(), static_cast<DWORD>(reply.size()), &written, nullptr)) break;
-  }
-  {
-    std::lock_guard lock(gLock);
-    if (recording || dictated) {  // the app went away while dictating
+    if ((recording_ || dictated_) && dictatingConnection_ == connection_) {
+      // Only stop global dictation if this connection still owns it.
+      dictatingConnection_ = 0;
       Dictation::Shared().stop();
       gEnvironment.dictation = {};
     }
-    controller.reset();
   }
-  Panels::Hide(connection);
+
+  void run() {
+    std::string bytes;
+    while (ReadMessage(pipe_, bytes)) {
+      Protocol::Message message;
+      if (!Protocol::ReadMessage(bytes, message)) break;
+      std::string reply = serve(message);
+      DWORD written = 0;
+      if (!WriteFile(pipe_, reply.data(), static_cast<DWORD>(reply.size()), &written, nullptr)) break;
+    }
+  }
+
+ private:
+  using Clock = std::chrono::steady_clock;
+
+  Connection(HANDLE pipe, DWORD client, const std::wstring& program, bool plainApp)
+      : Session(gEnvironment, gSettings, gLock, client, plainApp, plainApp && !HoldsSecrets(program), Narrow(program)),
+        pipe_(pipe) {
+    std::lock_guard lock(gLock);
+    if (IsChat(program)) controller_->setProfile(Composer::Profile::kChat);
+    recorder_.dictateStep = [this](DictationStep step) { return dictate(step); };
+  }
+
+  static DWORD ClientProcess(HANDLE pipe) {
+    ULONG client = 0;
+    GetNamedPipeClientProcessId(pipe, &client);
+    return client;
+  }
+
+  bool dictate(DictationStep step) {
+    switch (step) {
+      case DictationStep::kRecord:
+#ifdef PROJECTKEY_ADVANCED_MODEL
+        recordingModel_ = Dictation::Shared().selected();
+        recording_ = Dictation::Shared().record(recordingModel_.model);
+        if (recording_) dictatingConnection_ = connection_;
+        return recording_;
+#else
+        return false;
+#endif
+      case DictationStep::kTranscribe:
+        recording_ = false;
+        dictatingConnection_ = connection_;
+        dictated_ = std::make_shared<Dictation::Job>();
+        dictated_->selection = std::exchange(recordingModel_, SpeechChoice{});
+        dictated_->samples = Dictation::Shared().stop();
+        dictated_->words = DictationWords(gEnvironment);
+        Dictation::Shared().ask(dictated_);
+        return true;
+      case DictationStep::kCancel:
+        recording_ = false;
+        if (dictatingConnection_ == connection_) dictatingConnection_ = 0;
+        Dictation::Shared().stop();
+        dictated_.reset();  // its answer, if one comes, goes nowhere
+        return true;
+    }
+    return false;
+  }
+
+  std::string serve(Protocol::Message& message) {
+    showSettings_ = false;
+    const auto received = trace_ ? Clock::now() : Clock::time_point{};
+    std::string reply = answer(message);
+    if (trace_ && (message.type == Protocol::Request::kKeyDown || message.type == Protocol::Request::kRefine)) {
+      traceTimes(message, received, acquired_);
+    }
+    if (showSettings_) OpenSettings();
+    return reply;
+  }
+
+  void handle(Protocol::Message& message) override {
+    if (trace_) acquired_ = Clock::now();
+    switch (message.type) {
+      case Protocol::Request::kClearChoices:
+        if (FromSettings(pipe_)) ClearChoices(gEnvironment);
+        break;
+      case Protocol::Request::kReloadModels:
+      case Protocol::Request::kReloadSpeech:
+        if (!FromSettings(pipe_)) break;
+        gSettings.invalidate();
+        // Reads every model again under gLock, which holds up typing in every app.
+        if (message.type == Protocol::Request::kReloadModels && !UseNewestModels()) Log(L"cannot load the downloaded models");
+        Dictation::Shared().reload(gSettings.flag(Setting::kDictation));  // after the speech model was downloaded or removed, or dictation toggled
+        break;
+      case Protocol::Request::kDictationKey: dictationKey(message.down); break;
+      case Protocol::Request::kDictated: tickDictation(); break;
+      case Protocol::Request::kShowMode:
+        Session::handle(message);
+        Dictation::Shared().turn(gSettings.flag(Setting::kDictation));  // turned on or off in the settings since
+        break;
+      case Protocol::Request::kShowSettings:
+        showSettings_ = true;  // rate-limited by kSettingsInterval; needed from sandboxed apps too
+        break;
+      default: Session::handle(message); break;
+    }
+  }
+
+  void fillHostState(Protocol::Reply& reply) override {
+    if (gSettings.flag(Setting::kCheckForUpdates)) {  // turning it off takes the menu item away at once
+      std::lock_guard update(gUpdateLock);
+      reply.update = gUpdate;
+    }
+  }
+
+  void dictationKey(bool down) {
+    // A sandboxed app has no microphone permission of its own, so it cannot have the server record for it.
+    if (!kDictates || !plainApp_ || !gSettings.flag(Setting::kDictation)) {
+      if (down) controller_->handleOtherModifier();  // an ordinary Alt
+      return;
+    }
+    Dictation::Shared().turn(true);
+    recorder_.reply.handled = true;
+    if (down && gEnvironment.dictation.phase == DictationState::kIdle && Dictation::Shared().selected().model < 0) {
+      controller_->dictationUnavailable(false);
+    } else {
+      controller_->dictationKey(down);
+    }
+  }
+
+  void tickDictation() {
+    DictationState::Phase phase = gEnvironment.dictation.phase;
+    // Another app's press may have ended this one's recording.
+    recording_ = recording_ && (phase == DictationState::kHolding || phase == DictationState::kHandsFree);
+    if (recording_) controller_->dictationTick(Dictation::Shared().level());
+    if (dictated_) {
+      std::optional<std::string> text;
+      {
+        std::lock_guard answered(dictated_->lock);
+        text = dictated_->text;
+      }
+      if (text) {
+        if (dictated_->loadFailed) controller_->dictationFailed();
+        else controller_->insertDictation(*text);
+        dictated_.reset();
+        if (dictatingConnection_ == connection_) dictatingConnection_ = 0;
+      }
+    }
+    recorder_.reply.handled = recording_ || dictated_;
+  }
+
+  // For RefineTrace.py: only with TraceRefine on.
+  void traceTimes(const Protocol::Message& message, Clock::time_point received, Clock::time_point acquired) const {
+    const auto end = Clock::now();
+    const char* event = message.type == Protocol::Request::kRefine ? "refine" :
+                        message.key.key == Key::kReturn ? "enter" : message.key.key == Key::kTab ? "tab" : "key";
+    char line[192];
+    auto us = [](Clock::duration d) {
+      return static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
+    };
+    std::snprintf(line, sizeof(line), "PK101,%llu,%s,%lld,%lld,%lld,%d,%d\n",
+                  static_cast<unsigned long long>(connection_), event, us(received.time_since_epoch()),
+                  us(acquired - received), us(end - acquired), int(recorder_.reply.refine), int(gEnvironment.refines->background()));
+    OutputDebugStringA(line);
+  }
+
+  static void OpenSettings() {
+    auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto last = gSettingsLaunched.load();
+    if (now - last >= std::chrono::duration_cast<std::chrono::steady_clock::duration>(kSettingsInterval).count() &&
+        gSettingsLaunched.compare_exchange_strong(last, now)) {
+      LaunchSettings(ModuleDirectory(nullptr));
+    }
+  }
+
+  static inline SpeechChoice recordingModel_;  // shared like the microphone, protected by gLock
+  static inline uint64_t dictatingConnection_ = 0;  // protected by gLock
+  const HANDLE pipe_;
+  const bool trace_ = ExperimentFlag(L"TraceRefine");
+  std::shared_ptr<Dictation::Job> dictated_;  // what it recorded, while it is transcribed
+  bool recording_ = false;                    // the microphone is this connection's
+  // What the message being answered asks for once gLock is released.
+  bool showSettings_ = false;
+  Clock::time_point acquired_{};
+};
+
+void Serve(HANDLE pipe) {
+  PrioritizeTypingThread();
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  Connection(pipe).run();
   DisconnectNamedPipe(pipe);
   CloseHandle(pipe);
   CoUninitialize();
@@ -630,13 +600,16 @@ void Serve(HANDLE pipe) {
 // program serves it.
 SECURITY_ATTRIBUTES* PipeSecurity() {
   static SECURITY_ATTRIBUTES attributes{sizeof(attributes)};
-  static PSECURITY_DESCRIPTOR descriptor = [] {
+  static PSECURITY_DESCRIPTOR descriptor = []() -> PSECURITY_DESCRIPTOR {
+    std::wstring sid = UserSid();
+    if (sid == L"unknown") return nullptr;
     std::wstring sddl =
-        L"D:(A;;GA;;;" + UserSid() + L")(A;;GA;;;SY)(A;;0x12019b;;;AC)(A;;0x12019b;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
+        L"D:(A;;GA;;;" + sid + L")(A;;GA;;;SY)(A;;0x12019b;;;AC)(A;;0x12019b;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
     PSECURITY_DESCRIPTOR sd = nullptr;
-    ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) return nullptr;
     return sd;
   }();
+  if (!descriptor) return nullptr;
   attributes.lpSecurityDescriptor = descriptor;
   return &attributes;
 }
@@ -673,24 +646,74 @@ int SelfTest() {
   return failure.empty() ? 0 : 1;
 }
 
+constexpr std::wstring_view kNoBreakawayArg = L"--no-breakaway";
+
+// If an older DLL (still loaded in a running MSIX app across an upgrade) or another packaged
+// host started this server with its package identity, relaunch once outside that package so
+// settings, personal data, and registry writes do not inherit the host's MSIX container.
+bool RelaunchUnpackaged(std::wstring_view arguments, const std::wstring& mutexName) {
+  if (!HasPackageIdentity()) return false;
+  if (arguments.find(kNoBreakawayArg) != std::wstring_view::npos) return false;
+  if (HANDLE existing = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str())) {
+    CloseHandle(existing);
+    return true;
+  }
+  std::wstring self(32768, L'\0');
+  DWORD length = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+  if (length == 0 || length >= self.size()) return false;
+  self.resize(length);
+  std::wstring command = L"\"" + self + L"\" " + std::wstring(kNoBreakawayArg);
+  if (!arguments.empty()) command += L" " + std::wstring(arguments);
+  HANDLE child = LaunchUnpackaged(self.c_str(), std::move(command), CREATE_NO_WINDOW | DETACHED_PROCESS);
+  if (!child) {
+    Log(L"cannot relaunch outside package");
+    return false;
+  }
+  // Wait briefly for the unpackaged server's pipe so a caller watching our process handle
+  // (EngineClient::connect) does not see us exit before the pipe is ready.
+  std::wstring pipe = PipeName();
+  for (DWORD waited = 0; waited < 2500; waited += 50) {
+    if (WaitNamedPipeW(pipe.c_str(), 1) || GetLastError() == ERROR_SEM_TIMEOUT) break;
+    if (WaitForSingleObject(child, 50) == WAIT_OBJECT_0) break;
+  }
+  CloseHandle(child);
+  return true;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
-  if (std::wstring_view(arguments) == L"--selftest") return SelfTest();
-  std::wstring sid = UserSid();
-  HANDLE instance = CreateMutexW(nullptr, TRUE, (L"Local\\ProjectKeyServer-" + sid).c_str());
+  std::wstring_view args = arguments ? arguments : L"";
+  // Before Windows 10 1903 the manifest's activeCodePage does nothing; the CRT's narrow file calls also follow the locale.
+  if (WindowsBuild() < 18362) setlocale(LC_CTYPE, ".UTF8");
+  if (args == L"--selftest") return SelfTest();
+  std::wstring mutexName = L"Local\\ProjectKeyServer-" + UserSid();
+  if (RelaunchUnpackaged(args, mutexName)) return 0;
+  HANDLE instance = CreateMutexW(nullptr, TRUE, mutexName.c_str());
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  // The pool a key's sentence model waits on, as the thread that waits.
+  const bool backgroundRefine = ExperimentFlag(L"BackgroundRefine");
+  SentenceModel::SetWorkerStart(PrioritizeTypingThread, backgroundRefine);
   // The installed models, or newer ones the settings app downloaded.
   if (!UseNewestModels()) {
     Log(L"cannot load data.txt");
     return 1;
   }
   if (!UserData().empty()) {
-    KeepQwen3ASR(gSettings, [](int model) { return !NewestDownload(UserData() + Widen(SpeechFolder(model))).empty(); });
+    KeepSpeechModel(gSettings, [](int model) { return !NewestDownload(UserData() + Widen(SpeechFolder(model))).empty(); });
   }
-  Dictation::Shared().turn(gSettings.flag(Setting::kDictation));
+  Panels::Start();
+  LearningFile::notifyFailure = [](const std::string& path, const char* reason) {
+    const auto name = Path(path).filename();
+    const char* category = name == "typing-stats.txt" ? "打字統計" :
+                           name == "phrases.txt" ? "自訂詞" :
+                           name == "exclude-phrases.txt" ? "排除詞" :
+                           name == "japanese-phrases.txt" ? "日文自訂詞" :
+                           name == "japanese-exclude-phrases.txt" ? "日文排除詞" : "學習紀錄";
+    Panels::NotifyStorageFailure(category, reason);
+  };
   gEnvironment.userModel = NewUserModel();
   // What the user typed, learned on this PC only, beside other per-user app data.
   if (!UserData().empty()) {
@@ -702,26 +725,38 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
   if (!gEnvironment.personalPath.empty()) gEnvironment.personal->load(gEnvironment.personalPath);
   gEnvironment.userChoices = std::make_shared<UserChoices>();
   if (!gEnvironment.userChoicesPath.empty()) gEnvironment.userChoices->load(gEnvironment.userChoicesPath);
-  gEnvironment.settings = &gSettings;
-  gEnvironment.isEnglish = IsEnglish;
-  gEnvironment.hintWindow = true;
-  gFonts = std::make_unique<Layout::Fonts>();
-  gEnvironment.columnsSpannedBy = [](const std::string& candidate) { return gFonts->ok() ? gFonts->span(Widen(candidate)) : 1; };
-  ComPtr<ISpellCheckerFactory> spelling;
-  if (SUCCEEDED(CoCreateInstance(__uuidof(SpellCheckerFactory), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&spelling)))) {
-    spelling->CreateSpellChecker(L"en-US", &gSpellChecker);
+  // Migrate legacy pinyin history even if the user never switches modes.
+  ProjectKey::EnsurePinyinLearning(gEnvironment);
+  if (!gEnvironment.userPhrasesPath.empty()) {
+    std::string data;
+    for (const auto& path : {gEnvironment.userPhrasesPath, ExcludedPhrasesPath(gEnvironment),
+                             JapanesePhrasesPath(gEnvironment), JapaneseExcludedPath(gEnvironment)}) {
+      if (!LearningFile::Read(path, data, true, LearningFile::Format::Phrases)) Log(L"Cannot load protected phrase file");
+    }
+    if (!LearningFile::Read(Narrow(UserData() + L"typing-stats.txt"), data, true, LearningFile::Format::Statistics))
+      Log(L"Cannot load protected typing statistics");
   }
+  // The owning pipe delivers under gLock with its Recorder active.
+  if (backgroundRefine) gEnvironment.refines->setPost([] {});
+  // Before dictation, which picks its model through the environment's settings.
+  gFonts = std::make_unique<Layout::Fonts>();
+  ConfigureEnvironment(gEnvironment, gSettings, *gFonts);
+  Dictation::Shared().turn(gSettings.flag(Setting::kDictation));
   std::thread(CheckForUpdates).detach();
-  Panels::Start();
   // Starting up read the whole dictionary and much else once; typing reads back the little it needs.
   SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 
+  SECURITY_ATTRIBUTES* security = PipeSecurity();
+  if (!security) {
+    Log(L"cannot build pipe security descriptor");
+    return 1;
+  }
   std::wstring name = PipeName();
   DWORD first = FILE_FLAG_FIRST_PIPE_INSTANCE;  // no one else may own the name
   for (;;) {
     HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | first,
                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                   PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, PipeSecurity());
+                                   PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, security);
     if (pipe == INVALID_HANDLE_VALUE) {
       Log(L"cannot create " + name);
       return 1;

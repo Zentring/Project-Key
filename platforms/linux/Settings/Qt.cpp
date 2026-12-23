@@ -9,78 +9,40 @@
 #include <QProgressBar>
 #include <QClipboard>
 #include <QColorDialog>
-#include <QComboBox>
-#include <QCryptographicHash>
 #include <QDesktopServices>
-#include <QDBusArgument>
-#include <QDBusInterface>
-#include <QDBusMetaType>
-#include <QDBusReply>
-#include <QDBusVariant>
-#include <QFile>
-#include <QFontDatabase>
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QGridLayout>
 #include <QGroupBox>
-#include <QHBoxLayout>
 #include <QIcon>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QLabel>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
+#include <QLineEdit>
 #include <QPainter>
-#include <QStyledItemDelegate>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QDialog>
+#include <QResizeEvent>
 #include <QListWidget>
 #include <QScrollBar>
-#include <QSettings>
 #include <QMessageBox>
 #include <QSignalBlocker>
-#include <QStandardPaths>
-#include <QProcess>
-#include <QTimer>
 #include <QToolButton>
+#include <QProcess>
 #include <QUrl>
-#include <QVBoxLayout>
-#include <QVersionNumber>
 
 #include <algorithm>
-#include <functional>
-#include <map>
+#include <memory>
 #include <set>
 
 #include <fcitx-utils/key.h>
 
-#include "Rows.h"
-
-// One input method in a Fcitx5 group, as its controller sends it: (ss), the name and layout.
-struct GroupEntry {
-  QString inputMethod, layout;
-};
-Q_DECLARE_METATYPE(GroupEntry)
-
-QDBusArgument& operator<<(QDBusArgument& argument, const GroupEntry& entry) {
-  argument.beginStructure();
-  argument << entry.inputMethod << entry.layout;
-  argument.endStructure();
-  return argument;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& argument, GroupEntry& entry) {
-  argument.beginStructure();
-  argument >> entry.inputMethod >> entry.layout;
-  argument.endStructure();
-  return argument;
-}
-
-using namespace ProjectKey::SettingsRows;
+#include "Diagnostics.h"
+#include "Qt.h"
+#ifdef PROJECTKEY_ADVANCED_MODEL
+#include "speech/Microphone.h"
+#endif
 
 namespace {
 
@@ -106,7 +68,7 @@ QWidget* StatsCard(const StatsPage& page) {
   QString legend = "少 ";
   for (auto* color : kHeat) legend += QString("<font color='%1'>▰</font>").arg(color);
   auto* heading = line();
-  heading->addWidget(new QLabel("<b>鍵盤熱力圖</b>"));
+  heading->addWidget(new QLabel(QString("<b>%1</b>").arg(Interface::Tr("鍵盤熱力圖"))));
   heading->addStretch();
   heading->addWidget(new QLabel(legend + " 多"));
   auto* board = new QFrame;
@@ -145,11 +107,11 @@ QWidget* StatsCard(const StatsPage& page) {
   layout->addWidget(board);
   layout->addWidget(detail);
   if (!data.other.empty()) {
-    auto* other = new QLabel("其他按鍵　" + QString::fromStdString(data.other));
+    auto* other = new QLabel(Interface::Tr("其他按鍵　") + QString::fromStdString(data.other));
     other->setWordWrap(true);
     layout->addWidget(other);
   }
-  layout->addWidget(new QLabel("<b>手指負荷估算</b>（主鍵區，不含空白鍵）"));
+  layout->addWidget(new QLabel(QString("<b>%1</b>").arg(Interface::Tr("手指負荷估算（主鍵區，不含空白鍵）"))));
   for (auto& hand : data.hands) {
     auto* row = line();
     for (int i : {1, 2}) {
@@ -167,7 +129,7 @@ QWidget* StatsCard(const StatsPage& page) {
       layout->addWidget(bar);
     }
   }
-  layout->addWidget(new QLabel("<b>最近 7 個使用日 · 擊鍵數</b>"));
+  layout->addWidget(new QLabel(QString("<b>%1</b>").arg(Interface::Tr("最近 7 個使用日 · 擊鍵數"))));
   auto* chart = line();
   for (auto& day : data.days) {
     auto* column = new QVBoxLayout;
@@ -185,34 +147,6 @@ QWidget* StatsCard(const StatsPage& page) {
   return card;
 }
 
-
-
-// A config value as text; Fcitx5 sends each as a string inside a variant.
-QString Text(const QVariant& value) {
-  return value.canConvert<QDBusVariant>() ? value.value<QDBusVariant>().variant().toString() : value.toString();
-}
-
-// The addon's settings, keyed by their names in Config (Sources/ProjectKey.cpp);
-// empty when Fcitx5 is not running or has no Project Key.
-QVariantMap ReadConfig(QDBusInterface& controller) {
-  QDBusMessage reply = controller.call("GetConfig", QString(kConfig));
-  if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) return {};
-  QVariant value = reply.arguments().first().value<QDBusVariant>().variant();
-  return qdbus_cast<QVariantMap>(value.value<QDBusArgument>());
-}
-
-// Whether Fcitx5 took the value: it may have stopped since the window opened.
-bool WriteConfig(QDBusInterface& controller, const QString& key, const QString& value) {
-  // The addon merges what it is given, so one key at a time leaves the others as they are.
-  QDBusMessage reply = controller.call("SetConfig", QString(kConfig), QVariant::fromValue(QDBusVariant(QVariantMap{{key, value}})));
-  return reply.type() == QDBusMessage::ReplyMessage;
-}
-
-// The control has gone back to what is saved.
-void Unsaved(QWidget* control) {
-  QMessageBox::warning(control->window(), "Project Key 設定", "無法儲存：Fcitx5 沒有回應，設定沒有改變。");
-}
-
 // A kKey or kShortcut row's button: once clicked, the first key pressed or released that the row
 // takes (RecordedKey) becomes its key; Escape gives up.
 class KeyButton : public QPushButton {
@@ -220,13 +154,13 @@ class KeyButton : public QPushButton {
   KeyButton(QDBusInterface& controller, QString key, bool shortcut) : controller_(controller), key_(std::move(key)), shortcut_(shortcut) {
     connect(this, &QPushButton::clicked, this, [this] {
       recording_ = true;
-      setText(QString::fromStdString(RecordingLabel(false, false, false, false)));
+      setText(QString::fromStdString(Interface::Label(RecordingLabel(false, false, false, false))));
       grabKeyboard();
     });
   }
   void show(const QString& name) {
     name_ = name;
-    setText(QString::fromStdString(KeyLabel(name.toStdString())));
+    setText(QString::fromStdString(Interface::Label(KeyLabel(name.toStdString()))));
   }
 
  protected:
@@ -276,284 +210,6 @@ class KeyButton : public QPushButton {
   bool shortcut_;
   bool recording_ = false;
 };
-
-// Runs the update (UpdateCommand in Rows.h); once it is done, restarts Fcitx5, which then loads
-// the new addon, and opens the new version's settings window in place of this one.
-void StartUpdate(QLabel* label) {
-  std::filesystem::path prefix = HomebrewPrefix();
-  if (prefix.empty()) return label->setText("無法更新");
-  label->setText("更新中…（Homebrew 從原始碼建置，約需幾分鐘）");  // no link left to follow again
-  auto* update = new QProcess(label);
-  QString settings = QString::fromStdString(UpdatedSettings(prefix));
-  // Qt 5 also has a deprecated finished(int).
-  QObject::connect(update, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), label,
-                   [update, label, settings](int code, QProcess::ExitStatus status) {
-    update->deleteLater();
-    if (status != QProcess::NormalExit || code != 0) return label->setText("無法更新（記錄在 ~/.cache/projectkey-update.log）");
-    // Waited for: the application quits next, which would drop a call still being sent.
-    QDBusInterface(kFcitx, "/controller", "org.fcitx.Fcitx.Controller1").call("Restart");
-    if (!QProcess::startDetached(settings, {})) return label->setText("已更新，請重新開啟設定");
-    QApplication::quit();
-  });
-  QObject::connect(update, &QProcess::errorOccurred, label, [update, label](QProcess::ProcessError error) {
-    if (error == QProcess::FailedToStart) {
-      update->deleteLater();
-      label->setText("無法更新");
-    }
-  });
-  update->start("/bin/sh", {"-c", QString::fromStdString(UpdateCommand(prefix))});
-}
-
-// The newest GitHub release, which the other platforms' package managers install from, offered
-// as an update when newer: with Homebrew run here, otherwise kInstallCommand copied for a terminal.
-void CheckForUpdate(QNetworkAccessManager& network, QLabel* label) {
-  QNetworkRequest request{QUrl(kReleases)};
-  request.setHeader(QNetworkRequest::UserAgentHeader, "ProjectKey");  // GitHub rejects requests without one
-  QNetworkReply* reply = network.get(request);
-  QObject::connect(reply, &QNetworkReply::finished, label, [reply, label] {
-    reply->deleteLater();
-    QJsonObject release = QJsonDocument::fromJson(reply->readAll()).object();
-    QString latest = release.value("tag_name").toString();
-    if (latest.startsWith('v')) latest.remove(0, 1);
-    if (reply->error() != QNetworkReply::NoError || latest.isEmpty()) {
-      label->setText("無法檢查");
-    } else if (QVersionNumber::fromString(latest) > QVersionNumber::fromString(PROJECTKEY_VERSION)) {
-      label->setOpenExternalLinks(false);
-      label->setText(QString("<a href=\"#\">更新到 %1</a>").arg(latest));
-      if (HomebrewPrefix().empty()) {
-        QObject::connect(label, &QLabel::linkActivated, label, [label] {
-          QGuiApplication::clipboard()->setText(kInstallCommand);
-          label->setText("已複製更新指令，請貼到終端機執行");
-        });
-      } else {
-        QObject::connect(label, &QLabel::linkActivated, label, [label] { StartUpdate(label); });
-      }
-    } else {
-      label->setText("已是最新版本");
-    }
-  });
-}
-
-void CheckForModels(QNetworkAccessManager& network, QLabel* label, const AddOn* addOn, std::function<void(bool)> showRemove, bool automatic);
-
-void ModelsFailure(QNetworkAccessManager& network, QLabel* label, const AddOn* addOn, std::function<void(bool)> showRemove, bool checking) {
-  if (!addOn) return label->setText("無法下載");
-  auto message = checking ? QString::fromStdString(AddOnRetry(*addOn)) : QString("下載失敗，<a href=\"#\">重試</a>");
-  label->setText(message.replace("\n", "<br>"));
-  QObject::connect(label, &QLabel::linkActivated, label, [&network, label, addOn, showRemove] {
-    auto callback = showRemove;
-    QObject::disconnect(label, &QLabel::linkActivated, nullptr, nullptr);
-    label->setText("檢查中…");
-    CheckForModels(network, label, addOn, callback, false);
-  });
-}
-
-// A models or, on an add-on's row (Rows.h), add-on download in progress, one file after another;
-// it lives as long as the label. the row controls removal.
-struct ModelsDownload : QObject {
-  ModelsDownload(QNetworkAccessManager& network, QLabel* label, NewerModels models, ModelsStage stage, const AddOn* addOn,
-                 std::function<void(bool)> showRemove)
-      : QObject(label), network(network), label(label), models(std::move(models)), stage(std::move(stage)), addOn(addOn),
-        showRemove(std::move(showRemove)) {}
-
-  void fail() {
-    stage.abandon();
-    if (showRemove && addOn) showRemove(CanRemoveAddOn(*addOn));
-    ModelsFailure(network, label, addOn, showRemove, false);
-    deleteLater();
-  }
-
-  void next() {
-    if (index == models.files.size()) {
-      if (!stage.finish()) return fail();
-      QDBusInterface(kFcitx, "/projectkey", "org.projectkey.Engine").call("ReloadModels");
-      label->setText(QString::fromStdString(addOn ? InstalledAddOnText(*addOn) : InstalledModelsText()));
-      if (showRemove) showRemove(true);
-      deleteLater();
-      return;
-    }
-    ModelsFile file = models.files[index];
-    auto* out = new QFile(QString::fromStdString((stage.path / file.name).string()), this);
-    if (!out->open(QIODevice::WriteOnly)) return fail();
-    auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
-    QNetworkRequest request{QUrl(QString::fromStdString(file.url))};
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "ProjectKey");
-    QNetworkReply* reply = network.get(request);
-    auto save = [reply, out, hash] {
-      QByteArray data = reply->readAll();
-      if (out->write(data) != data.size()) {
-        reply->abort();
-        return;
-      }
-      hash->addData(data);
-    };
-    QObject::connect(reply, &QNetworkReply::readyRead, this, save);
-    QObject::connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64) {
-      label->setText(QString("下載中 %1%").arg((done + received) * 100 / std::max(1LL, models.bytes())));
-    });
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, out, hash, save, file] {
-      reply->deleteLater();
-      save();
-      bool written = out->error() == QFileDevice::NoError && out->flush() && out->size() == file.size;
-      out->close();
-      if (reply->error() != QNetworkReply::NoError || !written || "sha256:" + hash->result().toHex().toStdString() != file.digest) {
-        return fail();
-      }
-      done += file.size;
-      index++;
-      next();
-    });
-  }
-
-  QNetworkAccessManager& network;
-  QLabel* label;
-  NewerModels models;
-  ModelsStage stage;
-  const AddOn* addOn;  // null for the 選字模型
-  std::function<void(bool)> showRemove;
-  size_t index = 0;
-  long long done = 0;
-};
-
-// Offers the newest models release, or with addOn that add-on's (Rows.h), as a link that
-// downloads it, or with automatic downloads it at once; hide removal while writing.
-void CheckForModels(QNetworkAccessManager& network, QLabel* label, const AddOn* addOn = nullptr, std::function<void(bool)> showRemove = nullptr,
-                    bool automatic = false) {
-  auto* reply = network.findChild<QNetworkReply*>("projectkey-releases");
-  if (!reply || reply->isFinished()) {
-    QNetworkRequest request{QUrl(kAllReleases)};
-    request.setHeader(QNetworkRequest::UserAgentHeader, "ProjectKey");
-    reply = network.get(request);
-    reply->setObjectName("projectkey-releases");
-    QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-  }
-  QObject::connect(reply, &QNetworkReply::finished, label, [&network, reply, label, addOn, showRemove, automatic] {
-    // Leave the response available to the other rows sharing this request.
-    std::vector<ModelsRelease> releases;
-    for (const QJsonValue& value : QJsonDocument::fromJson(reply->peek(reply->bytesAvailable())).array()) {
-      QJsonObject release = value.toObject();
-      ModelsRelease parsed{release.value("tag_name").toString().toStdString(), release.value("draft").toBool(), {}};
-      for (const QJsonValue& asset : release.value("assets").toArray()) {
-        QJsonObject file = asset.toObject();
-        if (!file.value("digest").isString()) continue;
-        parsed.files.push_back({file.value("name").toString().toStdString(), file.value("digest").toString().toStdString(),
-                                file.value("browser_download_url").toString().toStdString(),
-                                static_cast<long long>(file.value("size").toDouble())});
-      }
-      releases.push_back(std::move(parsed));
-    }
-    NewerModels newer = addOn ? FindNewerAddOn(releases, *addOn) : FindNewerModels(releases);
-    if (newer.date.empty()) {
-      if (addOn && AddOnVersion(*addOn).empty()) ModelsFailure(network, label, addOn, showRemove, true);
-      else if (addOn) label->setText(QString::fromStdString(InstalledAddOnText(*addOn)));
-      return;
-    }
-    auto start = [&network, label, newer, addOn, showRemove] {
-      auto stage = StartModels(newer.date, addOn ? addOn->downloaded() : DownloadedModels());
-      if (!stage.lock) return ModelsFailure(network, label, addOn, showRemove, false);
-      if (showRemove) showRemove(false);
-      label->setText("下載中 0%");
-      (new ModelsDownload(network, label, newer, std::move(stage), addOn, showRemove))->next();
-    };
-    if (automatic) return start();
-    label->setText(QString("<a href=\"#\">%1 %2（%3 MB）</a>").arg(QString::fromStdString(DownloadAction(addOn)), QString::fromStdString(newer.date)).arg(newer.bytes() / 1000000));
-    QObject::connect(label, &QLabel::linkActivated, label, [label, start] {
-      QObject::disconnect(label, &QLabel::linkActivated, nullptr, nullptr);
-      start();
-    });
-  });
-}
-
-#ifdef PROJECTKEY_ADVANCED_MODEL
-// 進階模型 or 語音模型: its version or a link that downloads a newer one, and 移除 once one is downloaded.
-QWidget* AddOnRow(QNetworkAccessManager& network, const AddOn& addOn) {
-  auto* advanced = new QWidget;
-  auto* advancedLayout = new QHBoxLayout(advanced);
-  advancedLayout->setContentsMargins(0, 0, 0, 0);
-  auto* advancedText = new QLabel(QString::fromStdString(InstalledAddOnText(addOn)));
-  auto* remove = new QPushButton("移除");
-  remove->setVisible(CanRemoveAddOn(addOn));
-  advancedLayout->addWidget(advancedText);
-  advancedLayout->addWidget(remove);
-  advancedLayout->addStretch();
-  auto offerAdvanced = [&network, &addOn, advancedText, remove] {
-    QObject::disconnect(advancedText, &QLabel::linkActivated, nullptr, nullptr);  // an offer from before a removal
-    CheckForModels(network, advancedText, &addOn, [remove](bool visible) { remove->setVisible(visible); });
-  };
-  offerAdvanced();
-  QObject::connect(remove, &QPushButton::clicked, [&addOn, remove, advancedText, offerAdvanced] {
-    QMessageBox question(QMessageBox::Question, remove->window()->windowTitle(), addOn.removeTitle, QMessageBox::NoButton, remove->window());
-    question.setInformativeText(addOn.removeBody);
-    QPushButton* removeButton = question.addButton("移除", QMessageBox::DestructiveRole);
-    question.setDefaultButton(question.addButton("取消", QMessageBox::RejectRole));
-    question.exec();
-    if (question.clickedButton() != removeButton) return;
-    bool removed = RemoveAddOn(addOn);
-    QDBusInterface(kFcitx, "/projectkey", "org.projectkey.Engine").call("ReloadModels");
-    if (!removed) return advancedText->setText("無法移除");
-    remove->setVisible(false);
-    advancedText->setText(QString::fromStdString(InstalledAddOnText(addOn)));
-    offerAdvanced();
-  });
-  return advanced;
-}
-#endif
-
-// Whether the desktop asks apps for dark colors (the freedesktop portal's
-// color-scheme: 1 is dark), which KDE and GNOME both set.
-bool PrefersDark() {
-  QDBusMessage reply = QDBusInterface("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                      "org.freedesktop.portal.Settings")
-                           .call("Read", QString("org.freedesktop.appearance"), QString("color-scheme"));
-  if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) return false;
-  QVariant value = reply.arguments().first();
-  while (value.canConvert<QDBusVariant>()) value = value.value<QDBusVariant>().variant();  // a variant in a variant
-  return value.toUInt() == 1;
-}
-
-// Dark colors when the desktop is dark. Qt 6 follows the desktop through its
-// platform theme, but Plasma 5 (Ubuntu 24.04) has that theme only for Qt 5 and
-// GNOME has none, so here the window takes KDE's colors from kdeglobals on KDE,
-// or GNOME's (Adwaita's) dark colors elsewhere. Read at startup only.
-void ApplyDarkPalette() {
-  if (!PrefersDark()) return;
-  // kdeglobals can be left over from KDE on a machine now running GNOME.
-  bool kdeDesktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(':').contains("KDE");
-  QSettings kde(QStandardPaths::locate(QStandardPaths::GenericConfigLocation, "kdeglobals"), QSettings::IniFormat);
-  // A KDE color is "r,g,b", which QSettings reads as a list.
-  auto color = [&kde, kdeDesktop](const QString& key, QColor fallback) {
-    QStringList rgb = kdeDesktop ? kde.value(key).toStringList() : QStringList();
-    return rgb.size() == 3 ? QColor(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt()) : fallback;
-  };
-  QColor window = color("Colors:Window/BackgroundNormal", QColor(0x242424));
-  QColor button = color("Colors:Button/BackgroundNormal", QColor(0x353535));
-  QPalette palette(button, window);  // derives the bevel shades
-  palette.setColor(QPalette::WindowText, color("Colors:Window/ForegroundNormal", QColor(0xffffff)));
-  palette.setColor(QPalette::Base, color("Colors:View/BackgroundNormal", QColor(0x1e1e1e)));
-  palette.setColor(QPalette::AlternateBase, color("Colors:View/BackgroundAlternate", QColor(0x2a2a2a)));
-  palette.setColor(QPalette::Text, color("Colors:View/ForegroundNormal", QColor(0xffffff)));
-  palette.setColor(QPalette::ButtonText, color("Colors:Button/ForegroundNormal", QColor(0xffffff)));
-  palette.setColor(QPalette::Highlight, color("Colors:Selection/BackgroundNormal", QColor(0x3584e4)));
-  palette.setColor(QPalette::HighlightedText, color("Colors:Selection/ForegroundNormal", QColor(0xffffff)));
-  palette.setColor(QPalette::Link, color("Colors:View/ForegroundLink", QColor(0x78aeed)));
-  QColor inactive = color("Colors:View/ForegroundInactive", QColor(0x9a9996));
-  palette.setColor(QPalette::PlaceholderText, inactive);
-  for (QPalette::ColorRole role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) {
-    palette.setColor(QPalette::Disabled, role, inactive);
-  }
-  QApplication::setPalette(palette);
-}
-
-// A label in the dimmed (placeholder) color, set as its text color: with setForegroundRole(PlaceholderText),
-// Qt 5.15.3 (Ubuntu 22.04) draws no text at all.
-QLabel* DimLabel(const QString& text) {
-  auto* label = new QLabel(text);
-  QPalette palette = label->palette();
-  palette.setColor(QPalette::WindowText, palette.color(QPalette::PlaceholderText));
-  label->setPalette(palette);
-  return label;
-}
 
 // A kThemeColor row: a round button for each swatch (ThemeSwatches), and the chosen one's name
 // under them. The last opens a color dialog for 自訂.
@@ -670,267 +326,138 @@ class ThemeColorField : public QWidget {
   uint32_t custom_ = 0;
 };
 
-// The input method group in use: its name, default layout and input methods; no name when
-// Fcitx5 is not running.
-struct InputMethodGroup {
-  QString name, layout;
-  QList<GroupEntry> entries;
-  bool has(const char* inputMethod) const {
-    return std::any_of(entries.begin(), entries.end(), [inputMethod](const GroupEntry& entry) { return entry.inputMethod == inputMethod; });
+// Keep the two input forms readable on small displays and with large fonts.
+class InputColumns : public QWidget {
+ public:
+  QBoxLayout* columns = new QBoxLayout(QBoxLayout::LeftToRight, this);
+ protected:
+  void resizeEvent(QResizeEvent* event) override {
+    QWidget::resizeEvent(event);
+    columns->setDirection(width() < 650 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
   }
 };
 
-InputMethodGroup CurrentGroup(QDBusInterface& controller) {
-  QDBusReply<QString> name = controller.call("CurrentInputMethodGroup");
-  if (!name.isValid()) return {};
-  QDBusMessage info = controller.call("InputMethodGroupInfo", name.value());
-  if (info.type() != QDBusMessage::ReplyMessage || info.arguments().size() < 2) return {};
-  return {name.value(), info.arguments()[0].toString(), qdbus_cast<QList<GroupEntry>>(info.arguments()[1])};
-}
-
-// The window after installing (--welcome); see kInputMethod in Rows.h.
-int Welcome(QApplication& app, QDBusInterface& controller) {
-  qDBusRegisterMetaType<GroupEntry>();
-  qDBusRegisterMetaType<QList<GroupEntry>>();
-  QWidget window;
-  window.setWindowTitle("Project Key");
-  auto* layout = new QVBoxLayout(&window);
-  layout->setContentsMargins(24, 20, 24, 20);
-  layout->setSpacing(16);
-
-  auto* header = new QHBoxLayout;
-  auto* icon = new QLabel;
-  icon->setPixmap(QIcon::fromTheme("fcitx-projectkey").pixmap(48, 48));  // the input method's own icon
-  header->addWidget(icon);
-  auto* title = new QLabel("Project Key");
-  QFont titleFont = title->font();
-  titleFont.setPointSizeF(titleFont.pointSizeF() * 1.6);
-  titleFont.setBold(true);
-  title->setFont(titleFont);
-  header->addWidget(title);
-  header->addStretch();
-  layout->addLayout(header);
-
-  auto* steps = new QFrame;
-  steps->setFrameShape(QFrame::StyledPanel);
-  auto* grid = new QGridLayout(steps);
-  grid->setHorizontalSpacing(12);
-  grid->setVerticalSpacing(14);
-  grid->setColumnStretch(2, 1);
-  QLabel* marks[3];
-  const char* titles[] = {"加入輸入法", "切換到 Project Key", "試打"};
-  for (int row = 0; row < 3; row++) {
-    marks[row] = new QLabel;
-    marks[row]->setFixedWidth(20);
-    marks[row]->setAlignment(Qt::AlignCenter);
-    grid->addWidget(marks[row], row, 0);
-    grid->addWidget(new QLabel(titles[row]), row, 1);
+static void EditWords(QWidget* parent, const std::string& name) {
+  using namespace ProjectKey::LearningFile;
+  const auto folder = UserData();
+  const auto path = (folder / name).string();
+  std::string original;
+  const auto title = QString::fromUtf8(Interface::Tr(PhraseTitle(name)));
+  if (folder.empty() || !Read(path, original, true, Format::Phrases)) {
+    QMessageBox::warning(parent, title, Interface::Tr(lastFailure ? lastFailure : kReadError));
+    return;
   }
-  auto dim = DimLabel;
-  auto* add = new QPushButton("加入");
-  add->setDefault(true);
-  QLabel* added = dim("已加入");
-  auto* addCell = new QHBoxLayout;
-  addCell->addWidget(add);
-  addCell->addWidget(added);
-  grid->addLayout(addCell, 0, 3, Qt::AlignRight);
-  auto* shortcut = new QLabel("<kbd>Ctrl</kbd> + <kbd>Space</kbd>");  // Fcitx5's default trigger key
-  QLabel* inUse = dim("使用中");
-  auto* switchCell = new QHBoxLayout;
-  switchCell->addWidget(shortcut);
-  switchCell->addWidget(inUse);
-  grid->addLayout(switchCell, 1, 3, Qt::AlignRight);
-  QLabel* hints = dim("Space 選字　　Enter 送出　　單按 Shift 切換語言");
-  grid->addWidget(hints, 3, 1, 1, 3);
-  auto* text = new QPlainTextEdit;
-  text->setFixedHeight(76);
-  QFont textFont = text->font();
-  textFont.setPointSizeF(textFont.pointSizeF() * 1.15);
-  text->setFont(textFont);
-  grid->addWidget(text, 4, 1, 1, 3);
-  layout->addWidget(steps);
-
-  // The newest 選字模型 is downloaded.
-  QNetworkAccessManager network;
-  auto* modelsFrame = new QFrame;
-  modelsFrame->setFrameShape(QFrame::StyledPanel);
-  auto* modelsForm = new QFormLayout(modelsFrame);
-  auto* models = new QLabel(QString::fromStdString(InstalledModelsText()));
-  modelsForm->addRow("選字模型：", models);
-  CheckForModels(network, models, nullptr, nullptr, true);
-  layout->addWidget(modelsFrame);
-
-  auto* footer = new QHBoxLayout;
-  auto* settings = new QPushButton("設定…");
-  settings->setFlat(true);
-  footer->addWidget(settings);
-  footer->addStretch();
-  auto* done = new QPushButton("完成");
-  footer->addWidget(done);
-  layout->addLayout(footer);
-
-  int step = -1;
-  bool addFailed = false;
-  auto refresh = [&] {
-    InputMethodGroup group = CurrentGroup(controller);
-    bool isAdded = group.has(kInputMethod), tried = !text->toPlainText().isEmpty();
-    QDBusReply<QString> current = controller.call("CurrentInputMethod");
-    int now = WelcomeStep(isAdded, isAdded && current.isValid() && current.value() == kInputMethod, tried);
-    // Fcitx5 not running, or running without the addon it would add.
-    added->setText(isAdded ? "已加入" : group.name.isEmpty() ? "Fcitx5 沒有執行" : "請重新啟動 Fcitx5");
-    added->setVisible(now > 0 || group.name.isEmpty() || addFailed);
-    add->setVisible(now == 0 && !group.name.isEmpty() && !addFailed);
-    if (now == step) return;
-    step = now;
-    for (int row = 0; row < 3; row++) {
-      // Done, the step to do now, or not yet.
-      QColor color = step > row ? QColor(39, 174, 96) : step == row ? window.palette().color(QPalette::Highlight)
-                                                                  : window.palette().color(QPalette::PlaceholderText);
-      marks[row]->setText(QString("<span style=\"color:%1\">%2</span>").arg(color.name(), step > row ? "✓" : step == row ? "●" : "○"));
-    }
-    shortcut->setVisible(step <= 1);
-    inUse->setVisible(step > 1);
-    shortcut->setEnabled(step == 1);
-    hints->setEnabled(step >= 2);
-    text->setEnabled(step >= 1);
-    done->setDefault(step == 3);
-    if (step == 2) text->setFocus();  // the switch landed: type here next
-  };
-  QObject::connect(add, &QPushButton::clicked, [&] {
-    InputMethodGroup group = CurrentGroup(controller);
-    if (!group.name.isEmpty()) {
-      // Fcitx5 drops an input method whose addon it has not loaded.
-      group.entries.append(GroupEntry{kInputMethod, ""});
-      controller.call("SetInputMethodGroupInfo", group.name, group.layout, QVariant::fromValue(group.entries));
-    }
-    addFailed = !CurrentGroup(controller).has(kInputMethod);
-    refresh();
+  QDialog dialog(parent);
+  dialog.setWindowTitle(title);
+  dialog.resize(640, 450);
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* editor = new QPlainTextEdit(QString::fromStdString(original.empty() ? PhraseTemplate(name) : original));
+  layout->addWidget(editor);
+  auto* buttons = new QHBoxLayout;
+  buttons->addStretch();
+  auto* cancel = new QPushButton(Interface::Tr("取消"));
+  auto* save = new QPushButton(Interface::Tr("儲存"));
+  buttons->addWidget(cancel);
+  buttons->addWidget(save);
+  layout->addLayout(buttons);
+  QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+  QObject::connect(save, &QPushButton::clicked, [&] {
+    if (UpdatePhrases(path, original, editor->toPlainText().toStdString())) dialog.accept();
+    else QMessageBox::warning(&dialog, title, Interface::Tr(lastFailure));
   });
-  QObject::connect(text, &QPlainTextEdit::textChanged, refresh);
-  // The settings window is this program without --welcome.
-  QObject::connect(settings, &QPushButton::clicked, [&app] { QProcess::startDetached(app.applicationFilePath(), {}); });
-  QObject::connect(done, &QPushButton::clicked, &window, &QWidget::close);
-  // Neither Fcitx5's input methods nor the one in use say when they change.
-  QTimer poll;
-  QObject::connect(&poll, &QTimer::timeout, refresh);
-  poll.start(500);
-  refresh();
-  window.setFixedWidth(520);
-  window.show();
-  return app.exec();
+  dialog.exec();
 }
 
-// Symbolic names are not available on every Qt desktop. Draw at 2x for HiDPI.
-class SidebarDelegate : public QStyledItemDelegate {
+// The settings window: a page for each of Groups()'s sections, with 更新 and 關於 after them.
+class SettingsWindow {
  public:
-  using QStyledItemDelegate::QStyledItemDelegate;
+  SettingsWindow(QApplication& app, QDBusInterface& controller) : app(app), controller(controller) {
+    window.setWindowTitle("Project Key 設定");
+    auto* layout = new QVBoxLayout(&window);
+    if (!available) {
+      auto* message = new QLabel("讀不到設定：Fcitx5 沒有在執行，或沒有安裝 Project Key。");
+      message->setWordWrap(true);
+      layout->addWidget(message);
+    }
+    auto* split = new QHBoxLayout;
+    layout->addLayout(split);
+    sidebar = new QListWidget;
+    sidebar->setIconSize(QSize(16, 16));
+    auto* sidePane = new QWidget;
+    sidePane->setFixedWidth(180);
+    side = new QVBoxLayout(sidePane);
+    side->setContentsMargins(0, 0, 0, 0);
+    side->addWidget(sidebar, 1);
+    split->addWidget(sidePane);
+    stack = new QStackedWidget;
+    split->addWidget(stack);
+    QObject::connect(sidebar, &QListWidget::currentItemChanged, [this](QListWidgetItem* item) {
+      if (item) stack->setCurrentIndex(item->data(Qt::UserRole).toInt());
+    });
+    for (const Group& group : Groups()) addSection(group);
+    refreshEnabled(config);
+    showConfig.push_back([this](const QVariantMap& config) { refreshEnabled(config); });  // last: after 恢復原廠設定, with the controls shown again
+    if (updatesColumn) addUpdates();
+    addAbout();
+    addContributors();
+    fitPages();
+    AddSearch(side, sidebar, pages, pageTitles);
+  }
 
- protected:
-  void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
-    QStyledItemDelegate::initStyleOption(option, index);
-    auto name = index.data(Qt::UserRole + 1).toString();
-    if (name.isEmpty()) return;  // section gap
-    auto role = option->state & QStyle::State_Selected ? QPalette::HighlightedText : QPalette::Text;
-    option->icon = drawIcon(name, option->palette.color(role));
-    option->decorationSize = QSize(16, 16);
-    option->features |= QStyleOptionViewItem::HasDecoration;
+  void show() {
+    TranslateWindow(window);
+    window.show();
   }
 
  private:
-  static QIcon drawIcon(const QString& name, const QColor& color) {
-    QPixmap pixmap(32, 32);
-    pixmap.setDevicePixelRatio(2);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (name == "input-keyboard-symbolic") {
-      p.drawRoundedRect(QRectF(1, 3, 14, 10), 2, 2);
-      for (int x : {4, 7, 10, 12}) for (int y : {6, 8}) p.drawPoint(x, y);
-      p.drawLine(5, 11, 11, 11);
-    } else if (name == "preferences-desktop-keyboard-shortcuts-symbolic") {
-      p.drawEllipse(QRectF(1, 4, 7, 7));
-      p.drawLine(8, 7, 15, 7);
-      p.drawLine(14, 7, 14, 10);
-      p.drawLine(11, 7, 11, 9);
-    } else if (name == "document-edit-symbolic") {
-      p.drawPolygon(QPolygonF() << QPointF(2, 14) << QPointF(3, 10) << QPointF(12, 1)
-                                << QPointF(15, 4) << QPointF(6, 13));
-      p.drawLine(10, 3, 13, 6);
-    } else if (name == "audio-input-microphone-symbolic") {
-      p.drawRoundedRect(QRectF(6, 1, 4, 9), 2, 2);
-      p.drawArc(QRectF(3, 2, 10, 10), 0, -180 * 16);
-      p.drawLine(8, 12, 8, 15);
-    } else if (name == "view-grid-symbolic") {
-      for (int x : {1, 9}) for (int y : {1, 9}) p.drawRoundedRect(QRectF(x, y, 6, 6), 1, 1);
-    } else if (name == "view-list-ordered-symbolic") {
-      for (int y : {3, 8, 13}) {
-        p.drawPoint(2, y);
-        p.drawLine(6, y, 14, y);
-      }
-    } else if (name == "accessories-dictionary-symbolic") {
-      p.drawRoundedRect(QRectF(1, 2, 14, 12), 2, 2);
-      p.drawLine(8, 2, 8, 14);
-      p.drawLine(4, 5, 5, 5);
-      p.drawLine(11, 5, 12, 5);
-    } else {
-      p.drawEllipse(QRectF(1, 1, 14, 14));
-      p.drawPoint(8, 5);
-      p.drawLine(8, 8, 8, 11);
-    }
-    p.end();
-    QIcon icon(pixmap);
-    icon.addPixmap(pixmap, QIcon::Selected);
-    return icon;
+  // The rows RowEnabled may grey out, field and label alike, looked at again after every change.
+  struct GatedRow {
+    QFormLayout* form;
+    const Row* row;
+    QWidget* field;
+    QWidget* detail = nullptr;
+  };
+  // What a section's rows share while they are added.
+  struct Section {
+    QVBoxLayout* column = nullptr;
+    QFormLayout* form = nullptr;  // where the next row goes
+    InputColumns* pair = nullptr;  // 注音 and 拼音 side by side
+    QCheckBox* language = nullptr;  // the toggle the next kInputMethod row goes with
+    QComboBox* shape = nullptr;    // 打字統計's choices
+    QComboBox* legends = nullptr;
+  };
+
+  // A form on each page, as KDE's own settings pages lay theirs out: labels ending in 「：」 to
+  // the left of their controls and check boxes in the controls' column.
+  static QFormLayout* NewForm(QVBoxLayout* column) {
+    auto* form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
+    form->setFormAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    column->addLayout(form);
+    return form;
   }
-};
 
-}  // namespace
+  static QString Label(const char* title) { return QString(title) + "："; }
 
-int main(int argc, char** argv) {
-  QApplication app(argc, argv);
-  ApplyDarkPalette();
-  // Also the class in the window's WM_CLASS, by which GNOME on X11 matches it to projectkey-settings.desktop
-  // (its name and icon); that property is Latin-1, so a Han name showed garbled there.
-  QApplication::setApplicationName("projectkey-settings");
-  QApplication::setDesktopFileName("projectkey-settings");
-  QApplication::setWindowIcon(QIcon::fromTheme("fcitx-projectkey"));
-
-  QDBusInterface controller(kFcitx, "/controller", "org.fcitx.Fcitx.Controller1");
-  if (app.arguments().contains("--welcome")) return Welcome(app, controller);
-  const QVariantMap config = ReadConfig(controller);
-  const bool available = !config.isEmpty();
-
-  // A page for each section, listed in a sidebar as the other platforms' windows list them.
-  QWidget window;
-  window.setWindowTitle("Project Key 設定");
-  auto* layout = new QVBoxLayout(&window);
-  if (!available) {
-    auto* message = new QLabel("讀不到設定：Fcitx5 沒有在執行，或沒有安裝 Project Key。");
-    message->setWordWrap(true);
-    layout->addWidget(message);
+  static QLabel* Bold(const char* title) {
+    auto* heading = new QLabel(title);
+    QFont font = heading->font();
+    font.setBold(true);
+    heading->setFont(font);
+    return heading;
   }
-  auto* split = new QHBoxLayout;
-  layout->addLayout(split);
-  auto* sidebar = new QListWidget;
-  sidebar->setItemDelegate(new SidebarDelegate(sidebar));
-  // Keep the selection background in sync with the icon even on styles with custom highlights.
-  sidebar->setStyleSheet("QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); border-radius: 6px; }");
-  sidebar->setFixedWidth(180);
-  sidebar->setIconSize(QSize(16, 16));
-  split->addWidget(sidebar);
-  auto* stack = new QStackedWidget;
-  split->addWidget(stack);
-  std::vector<QScrollArea*> pages;
-  auto page = [sidebar, stack, &pages](const char* title, const char* icon, bool startsRun) {
-    if (startsRun) {
-      // A gap above each run but the first, as on the other platforms.
-      auto* gap = new QListWidgetItem(sidebar);
-      gap->setFlags(Qt::NoItemFlags);
-      gap->setSizeHint(QSize(0, 10));
+
+  QVBoxLayout* addPage(const char* title, const char* icon, const char* category) {
+    if (category) {
+      auto* heading = new QListWidgetItem(category, sidebar);
+      heading->setFlags(Qt::NoItemFlags);
+      QFont font = sidebar->font();
+      font.setBold(true);
+      heading->setFont(font);
     }
-    auto* item = new QListWidgetItem(title, sidebar);
-    item->setData(Qt::UserRole + 1, QString::fromUtf8(icon));
+    QString name = QString::fromUtf8(icon);
+    auto* item = new QListWidgetItem(name.size() == 1 ? name + "　" + title : QString(title), sidebar);
+    if (name.size() > 1) item->setIcon(QIcon::fromTheme(name, QIcon::fromTheme(name.section("-symbolic", 0, 0))));
     item->setData(Qt::UserRole, stack->count());
     auto* scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
@@ -942,351 +469,583 @@ int main(int argc, char** argv) {
     scroll->setWidget(content);
     stack->addWidget(scroll);
     pages.push_back(scroll);
+    pageTitles.push_back(title);
     return column;
-  };
-  QObject::connect(sidebar, &QListWidget::currentItemChanged, [stack](QListWidgetItem* item) {
-    if (item) stack->setCurrentIndex(item->data(Qt::UserRole).toInt());
-  });
-  // A form on each page, as KDE's own settings pages lay theirs out: labels ending in 「：」 to
-  // the left of their controls and check boxes in the controls' column.
-  auto newForm = [](QVBoxLayout* column) {
-    auto* form = new QFormLayout;
-    form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
-    form->setFormAlignment(Qt::AlignHCenter | Qt::AlignTop);
-    column->addLayout(form);
-    return form;
-  };
-  auto label = [](const char* title) { return QString(title) + "："; };
-  auto bold = [](const char* title) {
-    auto* heading = new QLabel(title);
-    QFont font = heading->font();
-    font.setBold(true);
-    heading->setFont(font);
-    return heading;
-  };
-  auto note = DimLabel;
-  // Each setting's control shows the config again, after 恢復原廠設定.
-  std::vector<std::function<void(const QVariantMap&)>> showConfig;
-  QPushButton* clearChoices = nullptr;
-  QNetworkAccessManager network;
-  QFormLayout* form = nullptr;
-  QFormLayout* about = nullptr;
-  std::map<QString, QCheckBox*> toggles;  // by key
-  // The rows RowEnabled may grey out, field and label alike, looked at again after every change.
-  struct GatedRow {
-    QFormLayout* form;
-    const Row* row;
-    QWidget* field;
-  };
-  std::vector<GatedRow> gated;
-  auto refreshEnabled = [&gated, available](const QVariantMap& config) {
+  }
+
+  void refreshEnabled(const QVariantMap& config) {
     auto value = [&config](const std::string& key) { return Text(config.value(QString::fromStdString(key))).toStdString(); };
     for (const GatedRow& each : gated) {
       bool on = RowEnabled(*each.row, value);
       each.field->setEnabled(available && on);
-      if (QWidget* label = each.form->labelForField(each.field)) label->setEnabled(on);
+      QWidget* label = each.form->labelForField(each.field);
+      if (each.row->kind == Row::kToggle || each.row->kind == Row::kChoice) {
+        bool visible = ShowRow(*each.row, value);
+        each.field->setVisible(visible);
+        if (each.detail) each.detail->setVisible(visible);
+        if (label) label->setVisible(visible);
+      }
+      if (each.detail && each.row->key && strcmp(each.row->key, "ZhuyinToEnglish") == 0) {
+        if (const char* detail = RowDetail(*each.row, value)) {
+          if (auto* noteLabel = qobject_cast<QLabel*>(each.detail)) {
+            QString source = QString::fromUtf8(detail);
+            QString translated = QString::fromUtf8(Interface::Tr(detail));
+            noteLabel->setProperty("sourceText", source);
+            noteLabel->setProperty("translated", translated != source);
+            noteLabel->setText(translated);
+          }
+        }
+      }
+      if (label) label->setEnabled(on);
     }
-  };
-  auto refreshSaved = [&controller, &refreshEnabled] {
+    RefreshSearch(window);
+  }
+
+  void refreshSaved() {
     QVariantMap saved = ReadConfig(controller);
     if (!saved.isEmpty()) refreshEnabled(saved);
-  };
-  auto addToggle = [&](QFormLayout* target, const Row& row) {
+  }
+
+  // Whether the change would turn off the only language left.
+  bool turnsOffLastLanguage(const QString& key, const QString& value) {
+    return TurnsOffLastLanguage(key.toStdString(), value.toStdString(), [this](const std::string& other) {
+      return Text(ReadConfig(controller).value(QString::fromStdString(other))).toStdString();
+    });
+  }
+
+  QCheckBox* addToggle(QFormLayout* target, const Row& row, bool inlineControl = false) {
     QString key = row.key;
     auto* box = new QCheckBox(row.title);
     box->setChecked(Text(config.value(key)) == "True");
     box->setEnabled(available);
-    QObject::connect(box, &QCheckBox::toggled, [&controller, key, box](bool on) {
-      bool refused = TurnsOffLastLanguage(key.toStdString(), on ? "True" : "False", [&controller](const std::string& other) {
-        return Text(ReadConfig(controller).value(QString::fromStdString(other))).toStdString();
-      });
+    QObject::connect(box, &QCheckBox::toggled, [this, key, box](bool on) {
+      bool refused = turnsOffLastLanguage(key, on ? "True" : "False");
       if (!refused && WriteConfig(controller, key, on ? "True" : "False")) return;
       QSignalBlocker quiet(box);
       box->setChecked(!on);
       if (!refused) Unsaved(box);
     });
-    QObject::connect(box, &QCheckBox::toggled, refreshSaved);  // once saved, above
+    QObject::connect(box, &QCheckBox::toggled, [this] { refreshSaved(); });  // once saved, above
     showConfig.push_back([box, key](const QVariantMap& config) {
       QSignalBlocker quiet(box);
       box->setChecked(Text(config.value(key)) == "True");
     });
-    target->addRow(QString(), box);
-    toggles[key] = box;
-  };
+    if (!inlineControl) target->addRow(QString(), box);
+    return box;
+  }
+
   // A row enabled only while the toggle it is enabled with is on: its field and label alike.
-  auto enableWith = [&](QFormLayout* target, const Row& row, QWidget* field) { gated.push_back({target, &row, field}); };
-  for (const Group& section : Groups()) {
-    if (section.rows.front().kind == Row::kRestore) {
+  void enableWith(QFormLayout* target, const Row& row, QWidget* field) { gated.push_back({target, &row, field}); }
+
+  void addSection(const Group& group) {
+    Section section;
+    if (group.rows.front().kind == Row::kRestore) {
+      // Updates page sits right above 關於 in the final sidebar run.
+      updatesColumn = addPage("更新", "software-update-available", "系統");
       // 重設 goes under 關於, below a line and a bold heading.
-      QVBoxLayout* column = page("關於", section.icon, section.startsRun);
-      about = newForm(column);
+      QVBoxLayout* column = addPage("關於", group.icon, nullptr);
+      about = NewForm(column);
       auto* line = new QFrame;
       line->setFrameShape(QFrame::HLine);
       line->setFrameShadow(QFrame::Sunken);
       column->addWidget(line);
-      form = newForm(column);
-      form->addRow(bold(section.title));
+      section.form = NewForm(column);
+      section.form->addRow(Bold(group.title));
     } else {
-      form = newForm(page(section.title, section.icon, section.startsRun));
+      section.column = addPage(group.title, group.icon, group.category);
+      section.form = NewForm(section.column);
     }
-    QComboBox* shape = nullptr;
-    QComboBox* legends = nullptr;
-    for (const Row& row : section.rows) {
-      QString key = row.key;
-      if (row.kind == Row::kHeading) {
-        // One form keeps the page's controls in one column: the heading is a row of it, a line's
-        // height below the rows before it.
-        QLabel* heading = bold(row.title);
-        if (form->rowCount() > 0) heading->setContentsMargins(0, heading->fontMetrics().height(), 0, 0);
-        form->addRow(heading);
-      } else if (row.kind == Row::kToggle) {
-        addToggle(form, row);
-        enableWith(form, row, toggles.at(key));
-      } else if (row.kind == Row::kChoice) {
-        QStringList values, shown;
-        for (const char* value : row.values) values << value;
-        for (const char* text : row.shown.empty() ? row.values : row.shown) shown << text;
-        auto* combo = new QComboBox;
-        if (key == "StatsShape") shape = combo;
-        if (key == "StatsLegends") legends = combo;
-        combo->addItems(shown);
-        // The index last saved, which a refused change goes back to.
-        auto show = [combo, key, values](const QVariantMap& config) {
-          int index = std::max(0, static_cast<int>(values.indexOf(Text(config.value(key)))));
-          QSignalBlocker quiet(combo);
-          combo->setCurrentIndex(index);
-          combo->setProperty("saved", index);
-        };
-        show(config);
-        showConfig.push_back(show);
-        combo->setEnabled(available);
-        // qOverload: Qt 5 also has a QString overload of the signal.
-        QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), [&controller, key, values, combo](int index) {
-          if (index < 0) return;
-          bool refused = TurnsOffLastLanguage(key.toStdString(), values[index].toStdString(), [&controller](const std::string& other) {
-            return Text(ReadConfig(controller).value(QString::fromStdString(other))).toStdString();
-          });
-          if (!refused && WriteConfig(controller, key, values[index])) {
-            combo->setProperty("saved", index);
-            return;
-          }
-          QSignalBlocker quiet(combo);
-          combo->setCurrentIndex(combo->property("saved").toInt());
-          if (!refused) Unsaved(combo);
-        });
-        QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), refreshSaved);
-        form->addRow(label(row.title), combo);
-        enableWith(form, row, combo);
-      } else if (row.kind == Row::kInputMethod) {
-        const std::vector<InputMethod>& methods = *row.methods;  // Groups()'s, which outlive the window
-        auto* method = new QComboBox;
-        for (const InputMethod& choice : methods) method->addItem(choice.name);
-        auto* layout = new QComboBox;
-        form->addRow(label(row.title), method);
-        auto* layoutLabel = new QLabel;
-        form->addRow(layoutLabel, layout);
-        // The method and its layout, as saved; no layout row when the method has only one.
-        auto show = [&methods, method, layout, layoutLabel, label](size_t chosen, size_t selected) {
-          const InputMethod& shown = methods[chosen];
-          QSignalBlocker quietMethod(method), quietLayout(layout);
-          method->setCurrentIndex(static_cast<int>(chosen));
-          method->setProperty("saved", static_cast<int>(chosen));
-          layout->clear();
-          for (const char* name : shown.shown.empty() ? shown.values : shown.shown) layout->addItem(name);
-          layout->setCurrentIndex(static_cast<int>(selected));
-          layout->setProperty("saved", static_cast<int>(selected));
-          layoutLabel->setText(label(shown.layoutsTitle));
-          layoutLabel->setVisible(shown.values.size() > 1);
-          layout->setVisible(shown.values.size() > 1);
-        };
-        auto showSaved = [&methods, key, show](const QVariantMap& config) {
-          auto [chosen, selected] = FindLayout(methods, Text(config.value(key)).toStdString());
-          show(chosen, selected);
-        };
-        showSaved(config);
-        showConfig.push_back(showSaved);
-        method->setEnabled(available);
-        layout->setEnabled(available);
-        // Another method saves its first layout.
-        QObject::connect(method, qOverload<int>(&QComboBox::currentIndexChanged), [&controller, key, &methods, method, show](int index) {
-          if (index < 0) return;
-          if (WriteConfig(controller, key, methods[index].values.front())) return show(index, 0);
-          QSignalBlocker quiet(method);
-          method->setCurrentIndex(method->property("saved").toInt());
-          Unsaved(method);
-        });
-        QObject::connect(layout, qOverload<int>(&QComboBox::currentIndexChanged), [&controller, key, &methods, method, layout](int index) {
-          if (index < 0) return;
-          if (WriteConfig(controller, key, methods[method->currentIndex()].values[index])) {
-            layout->setProperty("saved", index);
-            return;
-          }
-          QSignalBlocker quiet(layout);
-          layout->setCurrentIndex(layout->property("saved").toInt());
-          Unsaved(layout);
-        });
-        QObject::connect(method, qOverload<int>(&QComboBox::currentIndexChanged), refreshSaved);
-        enableWith(form, row, method);
-        enableWith(form, row, layout);
-      } else if (row.kind == Row::kThemeColor) {
-        auto* field = new ThemeColorField(controller, row);
-        field->show(config);
-        field->setEnabled(available);
-        showConfig.push_back([field](const QVariantMap& config) { field->show(config); });
-        form->addRow(label(row.title), field);
-      } else if (row.kind == Row::kKey || row.kind == Row::kShortcut) {
-        auto* button = new KeyButton(controller, key, row.kind == Row::kShortcut);
-        button->show(Text(config.value(key)));
-        button->setEnabled(available);
-        showConfig.push_back([button, key](const QVariantMap& config) { button->show(Text(config.value(key))); });
-        form->addRow(label(row.title), button);
-        enableWith(form, row, button);
-      } else if (row.kind == Row::kEditPhrases) {
-        auto* edit = new QPushButton("編輯…");
-        QObject::connect(edit, &QPushButton::clicked, [edit, name = std::string(row.key)] {
-          std::filesystem::path file = MadeUserFile(name);
-          if (file.empty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(file.string())))) {
-            edit->setText("無法開啟");
-          }
-        });
-        form->addRow(label(row.title), edit);
+    if (QString(group.title) == "一般設定") section.form->addRow("介面語言", LanguageChoice(window));
+    for (const Row& row : group.rows) {
 #ifdef PROJECTKEY_ADVANCED_MODEL
-      } else if (row.kind == Row::kSpeechModel) {
-        form->addRow(label(row.title), AddOnRow(network, SpeechAddOn(row.key)));
+      if (row.kind == Row::kMicrophone) {
+        addRow(section, MicrophoneChoice(row, ProjectKey::Microphone::Names(), Text(config.value(row.key)).toStdString()));
+        continue;
+      }
 #endif
-      } else if (row.kind == Row::kStats) {
-        auto* report = new QVBoxLayout;
-        auto* reload = new QPushButton("更新");
-        auto* clear = new QPushButton("清除統計…");
-        auto refresh = [report, clear, shape, legends](bool remove) {
-          auto page = TypingReport(remove, shape->currentIndex(), legends->currentIndex());
-          clear->setEnabled(page.canClear);
-          if (auto* item = report->takeAt(0)) {
-            delete item->widget();
-            delete item;
-          }
-          report->addWidget(StatsCard(page));
-        };
-        for (auto* choice : {shape, legends})
-          QObject::connect(choice, qOverload<int>(&QComboBox::currentIndexChanged), clear, [refresh] { refresh(false); });
-        QObject::connect(reload, &QPushButton::clicked, clear, [refresh] { refresh(false); });
-        QObject::connect(clear, &QPushButton::clicked, [clear, refresh] {
-          if (QMessageBox::question(clear, "打字統計", "清除所有打字統計？此操作無法復原。", QMessageBox::Yes | QMessageBox::No,
-                                    QMessageBox::No) == QMessageBox::Yes) refresh(true);
-        });
-        form->addRow(bold(row.title), reload);
-        form->addRow(report);
-        form->addRow(clear);
-        refresh(false);
-      } else if (row.kind == Row::kShowFolder) {
-        auto* show = new QPushButton("顯示");
-        QObject::connect(show, &QPushButton::clicked, [show] {
-          std::filesystem::path folder = MadeUserFolder();
-          if (folder.empty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(folder.string())))) {
-            show->setText("無法開啟");
-          }
-        });
-        form->addRow(label(row.title), show);
-      } else if (row.kind == Row::kRestore) {
-        auto* restore = new QPushButton("恢復…");
-        restore->setEnabled(available);
-        QObject::connect(restore, &QPushButton::clicked, [&controller, &showConfig, &clearChoices, restore] {
-          QMessageBox question(QMessageBox::Question, "Project Key 設定", kRestoreTitle, QMessageBox::NoButton, restore->window());
-          question.setInformativeText(kRestoreBody);
-          QPushButton* settings = question.addButton("恢復設定", QMessageBox::AcceptRole);
-          QPushButton* data = question.addButton("一併刪除資料", QMessageBox::DestructiveRole);
-          question.setDefaultButton(question.addButton("取消", QMessageBox::RejectRole));
-          question.exec();
-          if (question.clickedButton() != settings && question.clickedButton() != data) return;
-          QDBusInterface engine(kFcitx, "/projectkey", "org.projectkey.Engine");
-          if (engine.call("ResetSettings").type() != QDBusMessage::ReplyMessage) return Unsaved(restore);
-          QVariantMap config = ReadConfig(controller);
-          for (const auto& show : showConfig) show(config);
-          if (question.clickedButton() != data) return;
-          if (!RemoveUserData()) restore->setText("無法刪除資料");
-          engine.call("ClearChoices");
-          if (clearChoices) clearChoices->setEnabled(false);
-        });
-        form->addRow(label(row.title), restore);
-      } else {
-        auto* clear = new QPushButton("清除");
-        clearChoices = clear;
-        clear->setEnabled(available);
-        QObject::connect(clear, &QPushButton::clicked, [clear] {
-          // The choices live only in the addon; when it is not loaded there are none to clear.
-          QDBusInterface(kFcitx, "/projectkey", "org.projectkey.Engine").call("ClearChoices");
-          clear->setEnabled(false);
-        });
-        form->addRow(label(row.title), clear);
-      }
-      if (row.detail) form->addRow(QString(), note(row.detail));
+      addRow(section, row);
     }
   }
-  refreshEnabled(config);
-  showConfig.push_back(refreshEnabled);  // last: after 恢復原廠設定, with the controls shown again
-  auto* version = new QLabel(PROJECTKEY_VERSION);
-  version->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  about->addRow(bold("版本與更新"));
-  about->addRow("版本：", version);
-  auto* update = new QLabel("檢查中…");
-  update->setOpenExternalLinks(true);
-  about->addRow("更新：", update);
-  addToggle(about, kCheckForUpdatesRow);
-  auto* models = new QLabel(QString::fromStdString(InstalledModelsText()));
-  about->addRow("選字模型：", models);
-  about->addRow(bold("專案資訊"));
-  about->addRow("授權：", new QLabel("MIT"));
-  auto* repo = new QLabel(QString("<a href=\"%1\">KoukeNeko/Project-Key</a>").arg(kRepository));
-  repo->setOpenExternalLinks(true);
-  about->addRow("GitHub：", repo);
-  auto* engine = new QLabel(QString("<a href=\"%1\">McBopomofo</a>").arg(kEngineUrl));
-  engine->setOpenExternalLinks(true);
-  about->addRow("引擎與詞庫：", engine);
 
-  auto people = Contributors();
-  if (!people.empty()) {
-    about->addRow(bold("貢獻者"));
-    auto* grid = new QGridLayout;
-    int index = 0;
-    for (const auto& person : people) {
-      auto* button = new QPushButton(QString::fromStdString(person.name));
-      button->setFlat(true);
-      button->setStyleSheet("text-align: left; padding: 6px;");
-      QPixmap photo(QString::fromStdString(person.avatar));
-      if (!photo.isNull()) {
-        QPixmap circle(photo.size());
-        circle.fill(Qt::transparent);
-        QPainter painter(&circle);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QBrush(photo));
-        painter.drawEllipse(circle.rect());
-        painter.end();
-        button->setIcon(QIcon(circle));
-        button->setIconSize(QSize(32, 32));
-      }
-      QObject::connect(button, &QPushButton::clicked, [url = QString::fromStdString(person.profile)] {
-        QDesktopServices::openUrl(QUrl(url));
-      });
-      grid->addWidget(button, index / 2, index % 2);
-      ++index;
+  void addRow(Section& section, const Row& row) {
+    switch (row.kind) {
+      case Row::kHeading: addHeading(section, row); break;
+      case Row::kToggle:
+        if (!strcmp(row.key, "TraditionalChinese") || !strcmp(row.key, "Simplified")) return addLanguage(section, row);
+        enableWith(section.form, row, addToggle(section.form, row));
+        break;
+      case Row::kChoice: addChoice(section, row); break;
+      case Row::kInputMethod: addInputMethod(section, row); break;
+      case Row::kSelectionKeys: addSelectionKeys(section.form, row); break;
+      case Row::kThemeColor: addThemeColor(section.form, row); break;
+      case Row::kKey:
+      case Row::kShortcut: addKey(section.form, row); break;
+      case Row::kEditPhrases: addEditPhrases(section.form, row); break;
+#ifdef PROJECTKEY_ADVANCED_MODEL
+      case Row::kSpeechModel:
+        section.form->addRow(Label(row.title), AddOnRow(network, SpeechAddOn(row.key), [this] { refreshSaved(); }));
+        break;
+#endif
+      case Row::kStats: addStats(section, row); break;
+      case Row::kShowFolder: addShowFolder(section.form, row); break;
+      case Row::kRestore: addRestore(section.form, row); break;
+      default: addLearningRecords(section.form, row);
     }
-    about->addRow(grid);
+    if (row.detail) {
+      auto* detail = DimLabel(row.detail);
+      if (section.pair) detail->setWordWrap(true);
+      section.form->addRow(QString(), detail);
+      if (row.kind == Row::kToggle) gated.back().detail = detail;
+    }
   }
 
-  CheckForUpdate(network, update);
-  CheckForModels(network, models);
-  // Each tab as tall as its rows, but no taller than the screen leaves (a 768-pixel laptop with
-  // GNOME's larger font): then it scrolls.
-  int room = window.screen()->availableGeometry().height() - 120;  // the title bar and the margins
-  for (QScrollArea* scroll : pages) {
-    scroll->widget()->setMinimumWidth(460);
-    QSize size = scroll->widget()->sizeHint();
-    int bar = size.height() > room ? scroll->verticalScrollBar()->sizeHint().width() : 0;
-    scroll->setMinimumSize(size.width() + bar, std::min(size.height(), room));
+  void addHeading(Section& section, const Row& row) {
+    if (row.section == Row::Section::Zhuyin || row.section == Row::Section::Pinyin) {
+      if (!section.pair) {
+        section.pair = new InputColumns;
+        section.column->addWidget(section.pair);
+      }
+      auto* column = new QVBoxLayout;
+      section.pair->columns->addLayout(column, 1);
+      section.form = NewForm(column);
+      section.form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    } else if (row.section == Row::Section::Shared) {
+      section.form = NewForm(section.column);
+    }
+    // One form keeps the page's controls in one column: the heading is a row of it, a line's
+    // height below the rows before it.
+    QLabel* heading = Bold(row.title);
+    if (section.form->rowCount() > 0) heading->setContentsMargins(0, heading->fontMetrics().height(), 0, 0);
+    section.form->addRow(heading);
   }
-  sidebar->setCurrentRow(0);
-  window.adjustSize();
+
+  // 繁體中文 and 簡體中文: a toggle on the line of its kInputMethod row.
+  void addLanguage(Section& section, const Row& row) {
+    section.language = addToggle(section.form, row, true);
+    if (row.detail) section.language->setToolTip(row.detail);
+    enableWith(section.form, row, section.language);
+  }
+
+  void addChoice(Section& section, const Row& row) {
+    QString key = row.key;
+    QStringList values, shown;
+    for (const char* value : row.values) values << value;
+    for (const char* text : row.shown.empty() ? row.values : row.shown) shown << text;
+    auto* combo = new QComboBox;
+    if (key == "StatsShape") section.shape = combo;
+    if (key == "StatsLegends") section.legends = combo;
+    combo->addItems(shown);
+    // The index last saved, which a refused change goes back to.
+    auto show = [combo, key, values](const QVariantMap& config) {
+      int index = std::max(0, static_cast<int>(values.indexOf(Text(config.value(key)))));
+      QSignalBlocker quiet(combo);
+      combo->setCurrentIndex(index);
+      combo->setProperty("saved", index);
+    };
+    show(config);
+    showConfig.push_back(show);
+    combo->setEnabled(available);
+    // qOverload: Qt 5 also has a QString overload of the signal.
+    QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), [this, key, values, combo](int index) {
+      if (index < 0) return;
+      bool refused = turnsOffLastLanguage(key, values[index]);
+      if (!refused && WriteConfig(controller, key, values[index])) {
+        combo->setProperty("saved", index);
+        return;
+      }
+      QSignalBlocker quiet(combo);
+      combo->setCurrentIndex(combo->property("saved").toInt());
+      if (!refused) Unsaved(combo);
+    });
+    QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), [this] { refreshSaved(); });
+    section.form->addRow(Label(row.title), combo);
+    enableWith(section.form, row, combo);
+  }
+
+  void addInputMethod(const Section& section, const Row& row) {
+    QString key = row.key;
+    QCheckBox* language = section.language;
+    const std::vector<InputMethod>& methods = *row.methods;  // Groups()'s, which outlive the window
+    auto* method = new QComboBox;
+    for (const InputMethod& choice : methods) method->addItem(choice.name);
+    auto* layout = new QComboBox;
+    auto* line = new QHBoxLayout;
+    line->addWidget(language);
+    line->addWidget(method);
+    line->addWidget(layout);
+    section.form->addRow(line);
+    language->setProperty("searchOptions", QString::fromStdString(LayoutNames(row)));
+    method->setAccessibleName(row.title);
+    auto show = [&methods, method, layout, language](size_t chosen, size_t selected) {
+      const InputMethod& shown = methods[chosen];
+      QSignalBlocker quietMethod(method), quietLayout(layout);
+      method->setCurrentIndex(static_cast<int>(chosen));
+      method->setProperty("saved", static_cast<int>(chosen));
+      layout->clear();
+      for (const char* name : shown.shown.empty() ? shown.values : shown.shown) {
+        layout->addItem(Interface::Tr(name));
+        layout->setItemData(layout->count() - 1, name, Qt::UserRole + 24);
+      }
+      layout->setCurrentIndex(static_cast<int>(selected));
+      layout->setProperty("saved", static_cast<int>(selected));
+      layout->setAccessibleName(shown.layoutsTitle);
+      method->setVisible(language->isChecked());
+      layout->setVisible(language->isChecked() && shown.values.size() > 1);
+    };
+    QObject::connect(language, &QCheckBox::toggled, method, [language, method, layout] {
+      method->setVisible(language->isChecked());
+      layout->setVisible(language->isChecked() && layout->count() > 1);
+    });
+    auto showSaved = [&methods, key, show](const QVariantMap& config) {
+      auto [chosen, selected] = FindLayout(methods, Text(config.value(key)).toStdString());
+      show(chosen, selected);
+    };
+    showSaved(config);
+    showConfig.push_back(showSaved);
+    method->setEnabled(available);
+    layout->setEnabled(available);
+    // Another method saves its first layout.
+    QObject::connect(method, qOverload<int>(&QComboBox::currentIndexChanged), [this, key, &methods, method, show](int index) {
+      if (index < 0) return;
+      if (WriteConfig(controller, key, methods[index].values.front())) return show(index, 0);
+      QSignalBlocker quiet(method);
+      method->setCurrentIndex(method->property("saved").toInt());
+      Unsaved(method);
+    });
+    QObject::connect(layout, qOverload<int>(&QComboBox::currentIndexChanged), [this, key, &methods, method, layout](int index) {
+      if (index < 0) return;
+      if (WriteConfig(controller, key, methods[method->currentIndex()].values[index])) {
+        layout->setProperty("saved", index);
+        return;
+      }
+      QSignalBlocker quiet(layout);
+      layout->setCurrentIndex(layout->property("saved").toInt());
+      Unsaved(layout);
+    });
+    QObject::connect(method, qOverload<int>(&QComboBox::currentIndexChanged), [this] { refreshSaved(); });
+    enableWith(section.form, row, method);
+    enableWith(section.form, row, layout);
+  }
+
+  void addSelectionKeys(QFormLayout* form, const Row& row) {
+    QString key = row.key;
+    // 自訂選字鍵: saved once they can pick; until then the note under it says what is wrong.
+    auto* field = new QLineEdit;
+    auto* error = new QLabel;
+    QPalette palette = error->palette();
+    palette.setColor(QPalette::WindowText, Qt::red);
+    error->setPalette(palette);
+    field->setMaxLength(9);
+    field->setPlaceholderText("asdfghjkl");
+    auto check = [this, field, error, key](const QString& text) {
+      std::string keys = text.toStdString(), problem = keys.empty() ? "" : SelectionKeysError(keys);
+      error->setText(QString::fromStdString(problem));
+      error->setVisible(!problem.empty());
+      if (!keys.empty() && problem.empty() && !WriteConfig(controller, key, text)) Unsaved(field);
+    };
+    auto show = [field, error, key](const QVariantMap& config) {
+      QSignalBlocker quiet(field);
+      field->setText(Text(config.value(key)));
+      error->hide();
+    };
+    show(config);
+    showConfig.push_back(show);
+    field->setEnabled(available);
+    QObject::connect(field, &QLineEdit::textEdited, check);
+    form->addRow(Label(row.title), field);
+    form->addRow(QString(), error);
+    error->hide();
+    enableWith(form, row, field);
+  }
+
+  void addThemeColor(QFormLayout* form, const Row& row) {
+    auto* field = new ThemeColorField(controller, row);
+    field->setProperty("searchOptions", QString::fromStdString(OptionNames(row)));
+    field->show(config);
+    field->setEnabled(available);
+    showConfig.push_back([field](const QVariantMap& config) { field->show(config); });
+    form->addRow(Label(row.title), field);
+  }
+
+  void addKey(QFormLayout* form, const Row& row) {
+    QString key = row.key;
+    auto* button = new KeyButton(controller, key, row.kind == Row::kShortcut);
+    button->show(Text(config.value(key)));
+    button->setEnabled(available);
+    showConfig.push_back([button, key](const QVariantMap& config) { button->show(Text(config.value(key))); });
+    form->addRow(Label(row.title), button);
+    enableWith(form, row, button);
+  }
+
+  void addEditPhrases(QFormLayout* form, const Row& row) {
+    auto* edit = new QPushButton("編輯…");
+    QObject::connect(edit, &QPushButton::clicked, [edit, name = std::string(row.key)] {
+      EditWords(edit->window(), name);
+    });
+    form->addRow(Label(row.title), edit);
+  }
+
+  void addStats(const Section& section, const Row& row) {
+    QComboBox *shape = section.shape, *legends = section.legends;
+    auto* report = new QVBoxLayout;
+    auto* reload = new QPushButton("更新");
+    auto* clear = new QPushButton("清除統計…");
+    auto refresh = [report, clear, shape, legends](bool remove) {
+      auto page = TypingReport(remove, shape ? shape->currentIndex() : 0, legends ? legends->currentIndex() : 0);
+      clear->setEnabled(page.canClear);
+      if (auto* item = report->takeAt(0)) {
+        delete item->widget();
+        delete item;
+      }
+      report->addWidget(StatsCard(page));
+    };
+    for (auto* choice : {shape, legends})
+      if (choice) QObject::connect(choice, qOverload<int>(&QComboBox::currentIndexChanged), clear, [refresh] { refresh(false); });
+    QObject::connect(reload, &QPushButton::clicked, clear, [refresh] { refresh(false); });
+    QObject::connect(clear, &QPushButton::clicked, [clear, refresh] {
+      if (QMessageBox::question(clear, Interface::Tr("打字統計"), Interface::Tr("清除所有打字統計？此操作無法復原。"), QMessageBox::Yes | QMessageBox::No,
+                                QMessageBox::No) == QMessageBox::Yes) refresh(true);
+    });
+    section.form->addRow(Bold(row.title), reload);
+    section.form->addRow(report);
+    section.form->addRow(clear);
+    refresh(false);
+  }
+
+  void addShowFolder(QFormLayout* form, const Row& row) {
+    auto* show = new QPushButton("顯示");
+    QObject::connect(show, &QPushButton::clicked, [show] {
+      std::filesystem::path folder = MadeUserFolder();
+      if (folder.empty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(folder.string())))) {
+        show->setText(Interface::Tr("無法開啟"));
+      }
+    });
+    form->addRow(Label(row.title), show);
+  }
+
+  void addRestore(QFormLayout* form, const Row& row) {
+    auto* restore = new QPushButton("恢復…");
+    restore->setEnabled(available);
+    QObject::connect(restore, &QPushButton::clicked, [this, restore] {
+      QMessageBox question(QMessageBox::Question, "Project Key 設定", Interface::Tr(kRestoreTitle), QMessageBox::NoButton, restore->window());
+      question.setInformativeText(Interface::Tr(kRestoreBody));
+      QPushButton* settings = question.addButton(Interface::Tr("恢復設定"), QMessageBox::AcceptRole);
+      QPushButton* data = question.addButton(Interface::Tr("一併刪除資料"), QMessageBox::DestructiveRole);
+      question.setDefaultButton(question.addButton(Interface::Tr("取消"), QMessageBox::RejectRole));
+      question.exec();
+      if (question.clickedButton() != settings && question.clickedButton() != data) return;
+      QDBusInterface engine(kFcitx, "/projectkey", "org.projectkey.Engine");
+      if (engine.call("ResetSettings").type() != QDBusMessage::ReplyMessage) return Unsaved(restore);
+      QVariantMap config = ReadConfig(controller);
+      for (const auto& show : showConfig) show(config);
+      if (question.clickedButton() != data) return;
+      if (!RemoveUserData()) restore->setText(Interface::Tr("無法刪除資料"));
+      engine.call("ClearChoices");
+    });
+    form->addRow(Label(row.title), restore);
+  }
+
+  void addLearningRecords(QFormLayout* form, const Row& row) {
+    auto* manage = new QPushButton("管理…");
+    QObject::connect(manage, &QPushButton::clicked, [manage] { ShowLearningRecords(manage); });
+    form->addRow(Label(row.title), manage);
+  }
+
+  void addUpdates() {
+    updateUI->network = &network;
+    auto* topCard = new QFrame;
+    topCard->setFrameShape(QFrame::StyledPanel);
+    auto* topLayout = new QVBoxLayout(topCard);
+    topLayout->setContentsMargins(12, 12, 12, 12);
+    auto* topRow = new QHBoxLayout;
+    auto* titleCol = new QVBoxLayout;
+    titleCol->setSpacing(2);
+    updateUI->title = Bold("正在檢查更新…");
+    updateUI->subtitle = DimLabel(QString(Interface::Tr("目前版本 v")).append("%1").arg(PROJECTKEY_VERSION).toUtf8().constData());
+    titleCol->addWidget(updateUI->title);
+    titleCol->addWidget(updateUI->subtitle);
+    topRow->addLayout(titleCol, 1);
+    updateUI->actions = new QHBoxLayout;
+    topRow->addLayout(updateUI->actions);
+    topLayout->addLayout(topRow);
+    updateUI->whatsNewBox = new QVBoxLayout;
+    topLayout->addLayout(updateUI->whatsNewBox);
+    updatesColumn->addWidget(topCard);
+
+    QFormLayout* updatePrefs = NewForm(updatesColumn);
+    QLabel* prefsHeading = Bold("更新設定");
+    prefsHeading->setContentsMargins(0, prefsHeading->fontMetrics().height(), 0, 0);
+    updatePrefs->addRow(prefsHeading);
+    addToggle(updatePrefs, kCheckForUpdatesRow);
+    auto* models = new QLabel(QString::fromStdString(Interface::Label(InstalledModelsText())));
+    updatePrefs->addRow("選字模型：", models);
+    CheckForModels(network, models);
+
+    QLabel* historyHeading = Bold("歷史更新紀錄");
+    historyHeading->setContentsMargins(0, historyHeading->fontMetrics().height(), 0, 0);
+    updatesColumn->addWidget(historyHeading);
+    updateUI->historyBox = new QVBoxLayout;
+    updateUI->historyBox->setSpacing(6);
+    updatesColumn->addLayout(updateUI->historyBox);
+    PopulateQtHistory(updateUI.get(), LoadQtBundledChangelog());
+    CheckForUpdateQt(updateUI.get());
+  }
+
+  static QLabel* Link(const char* url, const char* title) {
+    auto* link = new QLabel(QString("<a href=\"%1\">%2</a>").arg(url).arg(title));
+    link->setOpenExternalLinks(true);
+    return link;
+  }
+
+  // Opens this app again with an option, for the window it shows.
+  QPushButton* openButton(const char* option) {
+    auto* open = new QPushButton("開啟");
+    QObject::connect(open, &QPushButton::clicked, [this, option] { QProcess::startDetached(app.applicationFilePath(), {option}); });
+    return open;
+  }
+
+  void addAbout() {
+    auto* version = new QLabel(PROJECTKEY_VERSION);
+    version->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    about->addRow(Bold("專案資訊"));
+    about->addRow("版本：", version);
+    about->addRow("歡迎視窗：", openButton("--welcome"));
+    about->addRow("更新摘要：", openButton("--whats-new"));
+    auto* diagnostics = new QPushButton("自我診斷");
+    about->addRow(diagnostics);
+    QObject::connect(diagnostics, &QPushButton::clicked, &window, [this] { showDiagnostics(); });
+    about->addRow("授權：", new QLabel("MITNC-1.0"));
+    about->addRow("GitHub：", Link(kRepository, "KoukeNeko/Project-Key"));
+    about->addRow("贊助 Project Key：", Link(kSponsorUrl, "Buy Me a Coffee"));
+    about->addRow("隱私權政策：", Link(kPrivacyUrl, "PRIVACY.md"));
+    about->addRow("引擎與詞庫：", Link(kEngineUrl, "McBopomofo"));
+  }
+
+  void showDiagnostics() {
+    const auto snapshot = ReadConfig(controller);
+    const auto report = Diagnostics(false, !snapshot.isEmpty(), [&](const char* key) {
+      return Text(snapshot.value(key)).toStdString();
+    });
+    QDialog dialog(&window);
+    dialog.setWindowTitle(Interface::Tr("自我診斷"));
+    auto* column = new QVBoxLayout(&dialog);
+    column->addWidget(new QLabel(Interface::Tr("僅在本機產生。分享前請確認內容。")));
+    auto* preview = new QPlainTextEdit(QString::fromStdString(report));
+    preview->setReadOnly(true);
+    column->addWidget(preview);
+    auto* copy = new QPushButton(Interface::Tr("複製診斷資訊"));
+    column->addWidget(copy);
+    QObject::connect(copy, &QPushButton::clicked, &dialog, [copy, preview] {
+      QGuiApplication::clipboard()->setText(preview->toPlainText());
+      copy->setText(Interface::Tr("已複製"));
+    });
+    auto* done = new QPushButton(Interface::Tr("完成"));
+    column->addWidget(done);
+    QObject::connect(done, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.resize(520, 540);
+    dialog.exec();
+  }
+
+  void addContributors() {
+    auto people = Contributors();
+    if (people.empty()) return;
+    about->addRow(Bold("貢獻者"));
+    auto addSubgroup = [&](const char* title, const char* role) {
+      auto* grid = new QGridLayout;
+      int index = 0;
+      for (const auto& person : people) {
+        if (person.role != role) continue;
+        auto* button = new QPushButton(QString::fromStdString(person.name));
+        button->setFlat(true);
+        button->setStyleSheet("text-align: left; padding: 6px;");
+        QPixmap photo(QString::fromStdString(person.avatar));
+        if (!photo.isNull()) {
+          QPixmap circle(photo.size());
+          circle.fill(Qt::transparent);
+          QPainter painter(&circle);
+          painter.setRenderHint(QPainter::Antialiasing);
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(QBrush(photo));
+          painter.drawEllipse(circle.rect());
+          painter.end();
+          button->setIcon(QIcon(circle));
+          button->setIconSize(QSize(32, 32));
+        }
+        QObject::connect(button, &QPushButton::clicked, [url = QString::fromStdString(person.profile)] {
+          QDesktopServices::openUrl(QUrl(url));
+        });
+        grid->addWidget(button, index / 2, index % 2);
+        ++index;
+      }
+      if (index == 0) {
+        delete grid;
+        return;
+      }
+      auto* sub = new QLabel(title);
+      sub->setStyleSheet("color: palette(placeholder-text); font-size: 12px; margin-top: 6px;");
+      about->addRow(sub);
+      about->addRow(grid);
+    };
+    addSubgroup("程式碼貢獻", "code");
+    addSubgroup("額外協助", "extra");
+    addSubgroup("問題回報與建議", "issue");
+  }
+
+  void fitPages() {
+    // Each tab as tall as its rows, capped so the scrollable Updates history never stretches the window.
+    QScreen* screen = window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    int room = screen ? std::min(740, screen->availableGeometry().height() - 100) : 740;  // the title bar and the margins
+    for (QScrollArea* scroll : pages) {
+      scroll->widget()->setMinimumWidth(460);
+      QSize size = scroll->widget()->sizeHint();
+      int bar = size.height() > room ? scroll->verticalScrollBar()->sizeHint().width() : 0;
+      scroll->setMinimumSize(scroll == pages.front() ? 480 : size.width() + bar, std::min(size.height(), room));
+    }
+    sidebar->setCurrentRow(1);  // First item after the language heading.
+    window.resize(screen ? std::min(940, screen->availableGeometry().width() - 32) : 940, room);
+  }
+
+  QApplication& app;
+  QDBusInterface& controller;
+  const QVariantMap config = ReadConfig(controller);  // as the window opened
+  const bool available = !config.isEmpty();
+  QWidget window;
+  QVBoxLayout* side;  // the search and the sidebar
+  QListWidget* sidebar;
+  QStackedWidget* stack;
+  std::vector<QScrollArea*> pages;
+  std::vector<const char*> pageTitles;
+  // Each setting's control shows the config again, after 恢復原廠設定.
+  std::vector<std::function<void(const QVariantMap&)>> showConfig;
+  QNetworkAccessManager network;
+  QVBoxLayout* updatesColumn = nullptr;
+  QFormLayout* about = nullptr;
+  std::vector<GatedRow> gated;
+  std::unique_ptr<QtUpdateUI> updateUI = std::make_unique<QtUpdateUI>();
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  ProjectKey::EnableStorage();
+  QApplication app(argc, argv);
+  if (argc == 3 && std::string_view(argv[1]) == "--edit" && PhraseTitle(argv[2])) {
+    EditWords(nullptr, argv[2]);
+    return 0;
+  }
+  // Also the class in the window's WM_CLASS, by which GNOME on X11 matches it to projectkey-settings.desktop
+  // (its name and icon); that property is Latin-1, so a Han name showed garbled there.
+  QApplication::setApplicationName("projectkey-settings");
+  QApplication::setDesktopFileName("projectkey-settings");
+  QApplication::setWindowIcon(QIcon::fromTheme("fcitx-projectkey"));
+
+  QDBusInterface controller(kFcitx, "/controller", "org.fcitx.Fcitx.Controller1");
+  if (app.arguments().contains("--whats-new-auto")) {
+    return ShouldShowWhatsNew(ReadWelcomeState(), PROJECTKEY_VERSION, true) ? WhatsNew(app) : 0;
+  }
+  if (app.arguments().contains("--whats-new")) return WhatsNew(app);
+  if (app.arguments().contains("--welcome")) return Welcome(app, controller);
+  SettingsWindow window(app, controller);
   window.show();
   return QApplication::exec();
 }

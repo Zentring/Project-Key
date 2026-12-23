@@ -1,37 +1,55 @@
 // Drives PKInputController, the IMK side of the shared Controller, with real
 // key events against a fake text client, covering what a user does: type a
 // sentence, fix a doubtful word, commit.
-// Expects data.txt next to the executable (NSBundle.mainBundle's resources).
+// Expects data.txt and english-words.txt next to the executable (NSBundle.mainBundle's resources).
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
 
 #import "../Sources/CandidatePanel.h"
 #import "../Sources/Hotkey.h"
+#import "../Sources/OnScreenKeyboardPanel.h"
 #import "../Sources/SettingsWindow.h"
 
+#include "../Sources/DiagLog.h"
+#include "../Sources/InputSourceRegistration.h"
+#include "../Sources/IntlDataCache.h"
+#include "common/InputMenu.h"
 #include <cassert>
 #include <cstdio>
+#include <fstream>
 #include <initializer_list>
 
 @interface PKInputController : IMKInputController
 - (BOOL)willInterceptTabWithShift:(BOOL)shift;
+- (BOOL)syncCapsLockUnlessComposing;
 - (BOOL)handleInterceptedTabWithShift:(BOOL)shift;
+- (void)toggleOnScreenKeyboard:(id)sender;
 @end
 
 @interface FakeClient : NSObject
 @property(nonatomic, strong) NSMutableString *committed;
 @property(nonatomic, copy) NSString *marked;
+@property(nonatomic) NSUInteger markedCaret;
+@property(nonatomic) NSRange layoutRange;
+@property(nonatomic, copy) NSRect (^documentRect)(NSRange);
 @property(nonatomic, copy) NSString *bundle;
 @property(nonatomic) BOOL throwOnSubstring;
 @property(nonatomic) BOOL throwOnSelectedRange;
+@property(nonatomic) BOOL caretAtStart;
 @property(nonatomic) BOOL throwOnLineRect;
 @property(nonatomic) BOOL returnNonAttributedSubstring;
+@property(nonatomic) BOOL terminalView;  // iTerm2's: ignores setMarkedText's replacement range, and sends DEL on
 @property(nonatomic) NSUInteger bundleLookupCount;
 @property(nonatomic) NSUInteger emptyInsertCount;
 @property(nonatomic) NSUInteger emptyMarkedClearCount;
+@property(nonatomic) NSUInteger setMarkedCount;
+@property(nonatomic) NSRange lastInsertReplacementRange;
 @property(nonatomic) NSRange lastSetMarkedReplacementRange;
 @property(nonatomic, copy) NSRect (^lineRectForIndex)(NSUInteger index);
 @end
+
+// The fake iTerm2 screen: rows of cells, with the rows above the shell's line blank after their text.
+constexpr NSUInteger kTerminalWidth = 80;
 
 @implementation FakeClient
 - (instancetype)init {
@@ -39,13 +57,27 @@
     _committed = [NSMutableString string];
     _marked = @"";
     _bundle = @"org.projectkey.test";
+    _lastInsertReplacementRange = NSMakeRange(0, 0);
     _lastSetMarkedReplacementRange = NSMakeRange(0, 0);
   }
   return self;
 }
 - (void)insertText:(id)string replacementRange:(NSRange)range {
+  _lastInsertReplacementRange = range;
   NSString *text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
   if (!text.length) _emptyInsertCount++;
+  if (_terminalView) {
+    assert(range.location == NSNotFound);  // iTerm2 deletes nothing for a range in the alternate screen
+    for (NSUInteger i = 0; i < text.length; i++) {
+      if ([text characterAtIndex:i] != 0x7f) {
+        [_committed appendString:[text substringWithRange:NSMakeRange(i, 1)]];
+      } else if (_committed.length) {
+        [_committed deleteCharactersInRange:[_committed rangeOfComposedCharacterSequenceAtIndex:_committed.length - 1]];
+      }
+    }
+    _marked = @"";
+    return;
+  }
   if (range.location == NSNotFound) {
     [_committed appendString:text];
   } else {
@@ -55,23 +87,54 @@
 }
 - (NSRange)selectedRange {
   if (_throwOnSelectedRange) [NSException raise:NSRangeException format:@"simulated selectedRange failure"];
-  return NSMakeRange(_committed.length, 0);
+  return NSMakeRange(_caretAtStart ? 0 : _committed.length + (_terminalView ? 2 * kTerminalWidth : 0), 0);
 }
 - (void)setMarkedText:(id)string selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+  _setMarkedCount++;
   _lastSetMarkedReplacementRange = range;
-  if (range.location != NSNotFound) [_committed deleteCharactersInRange:range];  // the marked text takes its place
+  // The marked text takes its place; like Chromium, ignore the part past the text.
+  if (range.location != NSNotFound && !_terminalView) {
+    [_committed deleteCharactersInRange:NSIntersectionRange(range, NSMakeRange(0, _committed.length))];
+  }
+  _markedCaret = selection.location;
   _marked = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
   if (!_marked.length) _emptyMarkedClearCount++;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
   if (_throwOnSubstring) [NSException raise:NSRangeException format:@"simulated attributedSubstringFromRange failure"];
+  if (_terminalView) {
+    // As iTerm2 has it: a row's blank end is padded in full wherever the range starts in it, and what that
+    // puts over the length goes from the end.
+    NSMutableString *text = [NSMutableString string];
+    NSUInteger line = 2 * kTerminalWidth;
+    for (NSUInteger start = range.location; start < MIN(NSMaxRange(range), line); start += kTerminalWidth - start % kTerminalWidth) {
+      [text appendString:[@"" stringByPaddingToLength:kTerminalWidth withString:@" " startingAtIndex:0]];
+    }
+    NSUInteger from = MAX(range.location, line) - line;
+    if (NSMaxRange(range) > line) [text appendString:[_committed substringWithRange:NSMakeRange(from, NSMaxRange(range) - line - from)]];
+    return [[NSAttributedString alloc] initWithString:[text substringToIndex:MIN(text.length, range.length)]];
+  }
   if (_returnNonAttributedSubstring) return (id)[_committed substringWithRange:range];
   return [[NSAttributedString alloc] initWithString:[_committed substringWithRange:range]];
+}
+- (NSRange)markedRange {
+  return _documentRect ? _layoutRange : NSMakeRange(NSNotFound, 0);
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  if (actual) *actual = range;
+  // Like native views seen through IMK, report the line one line height too high.
+  NSRect rect = _documentRect(range);
+  rect.origin.y += NSHeight(rect);
+  return rect;
 }
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)rect {
   if (_throwOnLineRect) [NSException raise:NSGenericException format:@"simulated lineRect failure"];
   *rect = _lineRectForIndex ? _lineRectForIndex(index) : NSMakeRect(200, 600, 0, 20);
   return @{};
+}
+- (NSArray *)validAttributesForMarkedText {
+  return _terminalView ? @[ NSUnderlineStyleAttributeName ]
+                       : @[ NSUnderlineStyleAttributeName, NSMarkedClauseSegmentAttributeName ];
 }
 - (NSString *)bundleIdentifier {
   _bundleLookupCount++;
@@ -79,10 +142,36 @@
 }
 @end
 
+@interface SpyPlainTextView : PKPlainTextView
+@property(nonatomic, strong) NSMutableArray<NSString *> *invokedActions;
+@end
+
+@implementation SpyPlainTextView
+- (instancetype)initWithFrame:(NSRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    _invokedActions = [NSMutableArray array];
+  }
+  return self;
+}
+- (void)cut:(id)sender {
+  [_invokedActions addObject:@"cut:"];
+}
+- (void)copy:(id)sender {
+  [_invokedActions addObject:@"copy:"];
+}
+- (void)paste:(id)sender {
+  [_invokedActions addObject:@"paste:"];
+}
+- (void)selectAll:(id)sender {
+  [_invokedActions addObject:@"selectAll:"];
+}
+@end
+
 namespace {
 
-NSEvent *Key(NSString *characters, unsigned short keyCode = 0, NSEventModifierFlags flags = 0) {
-  return [NSEvent keyEventWithType:NSEventTypeKeyDown
+NSEvent *Key(NSString *characters, unsigned short keyCode = 0, NSEventModifierFlags flags = 0,
+             NSEventType type = NSEventTypeKeyDown) {
+  return [NSEvent keyEventWithType:type
                           location:NSZeroPoint
                      modifierFlags:flags
                          timestamp:0
@@ -156,8 +245,16 @@ static void CheckCandidateAnchor() {
   shortPage.columns = 6;
   shortPage.vertical = YES;
   shortPage.rows = @[@[@"七"]];
+  shortPage.pageLabel = @"2/2";
+  // #65: a new caret position snaps immediately while the page still resizes.
+  line.origin.x += 24;
   [panel show:shortPage below:line];
   assert(NSMaxY(target()) == firstRowTop);
+  NSWindow *window = [panel valueForKey:@"panel"];
+  assert(NSMinX(window.frame) == NSMinX(target()));
+  if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    assert([panel valueForKey:@"morphTimer"] != nil);
+  }
   PKPanelContent *proof = [PKPanelContent new];
   proof.showsProof = YES;
   proof.segments = @[@"七"];
@@ -168,6 +265,7 @@ static void CheckCandidateAnchor() {
   assert(NSMaxY(target()) == firstRowTop);
   [PKCandidatePanel.proof hide];
 
+  constexpr CGFloat expectedGap = 8;
   for (CGFloat y : {NSMinY(screen) + 10, NSMidY(screen)}) {
     line.origin.y = y;
     PKPanelContent *row = [PKPanelContent new];
@@ -180,21 +278,72 @@ static void CheckCandidateAnchor() {
     assert(NSEqualRects(before, candidates));
     NSRect island = [[PKCandidatePanel.proof valueForKey:@"target"] rectValue];
     if (y < NSMidY(screen)) {
-      assert(NSMinY(candidates) == NSMaxY(line) + 8);
+      assert(NSMinY(candidates) == NSMaxY(line) + expectedGap);
       assert(NSMinY(island) > NSMaxY(candidates));
     } else {
-      assert(NSMaxY(candidates) == NSMinY(line) - 8);
+      assert(NSMaxY(candidates) == NSMinY(line) - expectedGap);
       assert(NSMaxY(island) < NSMinY(candidates));
     }
     [PKCandidatePanel.proof hide];
   }
+  [panel show:shortPage proof:proof below:line];
+  NSArray<NSString *> *beforeProof = PKCandidatePanel.proof.content.segments;
+  PKPanelContent *toast = [PKPanelContent new];
+  toast.showsProof = YES;
+  toast.segments = @[@"已加入自訂詞「七」"];
+  toast.pendingReading = @"";
+  toast.transient = YES;
+  [PKCandidatePanel.hint show:toast beside:PKCandidatePanel.proof];
+  assert(PKCandidatePanel.hint.visible);
+  assert([PKCandidatePanel.proof.content.segments isEqualToArray:beforeProof]);
+  [PKCandidatePanel.hint hide];
+  assert(!PKCandidatePanel.hint.visible);
+  [PKCandidatePanel.proof hide];
   [panel hide];
+}
+
+// Mode badge skips invalid caret rects (e.g. Chrome window activation before an input box is
+// focused) so it never flashes at the bottom-left corner, while non-mode status messages and
+// dictation fall back to bottom-center of the visible screen.
+static void CheckModeIndicatorAnchor() {
+  NSRect screen = NSScreen.mainScreen.visibleFrame;
+  PKModeIndicator *badge = PKModeIndicator.shared;
+  [badge hide];
+  assert(!badge.visible);
+
+  for (NSRect invalid : {NSZeroRect, NSMakeRect(0, 0, 0, 20), NSMakeRect(200, 600, 0, 0)}) {
+    [badge show:@"ㄅ繁" below:invalid];
+    assert(!badge.visible);
+  }
+  [badge show:@"ａ" below:NSZeroRect];
+  assert(!badge.visible);
+
+  NSRect line = NSMakeRect(NSMidX(screen), NSMidY(screen), 0, 20);
+  [badge show:@"ㄅ繁" below:line];
+  assert(badge.visible && NSMinX(badge.frame) == NSMinX(line) && NSMaxY(badge.frame) < NSMinY(line));
+  [badge hide];
+
+  // Negative coordinates on a secondary display to the left of the primary screen are still valid.
+  NSRect leftDisplay = NSMakeRect(-400, NSMidY(screen), 0, 20);
+  [badge show:@"ㄅ繁" below:leftDisplay];
+  assert(badge.visible && NSMinX(badge.frame) == -400);
+  [badge hide];
+
+  // Non-mode messages and dictation still appear at a fallback anchor instead of (0, 0).
+  [badge show:@"未下載語音模型" below:NSZeroRect];
+  assert(badge.visible && NSMinX(badge.frame) > NSMinX(screen) && NSMinY(badge.frame) >= NSMinY(screen) + 48);
+  [badge hide];
+
+  [badge showDictationLevels:@[@0.5] label:@"" below:NSZeroRect];
+  assert(badge.visible && NSMinX(badge.frame) > NSMinX(screen) && NSMinY(badge.frame) >= NSMinY(screen) + 48);
+  [badge hide];
 }
 
 int main() {
   @autoreleasepool {
     [NSApplication sharedApplication];
     CheckCandidateAnchor();
+    CheckModeIndicatorAnchor();
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ProofPreview"];
     // These steps choose after the cursor; macOS defaults to before it.
     [NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"CandidatePosition"];
@@ -219,8 +368,8 @@ int main() {
     NSUInteger before = client.committed.length;
 
     // Punctuation without Shift: ' and \ both give 、, [ and ] the corner brackets.
-    Type(controller, client, @"'\\[]");
-    assert([client.marked isEqualToString:@"、、「」"]);
+    Type(controller, client, @"rup wu0 '\\[]");
+    assert([client.marked isEqualToString:@"今天、、「」"]);
     assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
     assert(client.marked.length == 0);
 
@@ -335,7 +484,7 @@ int main() {
       if ([key isEqualToString:@"o"]) assert(!PKCandidatePanel.shared.visible);
     }
     PKPanelContent *hint = PKCandidatePanel.proof.content;
-    assert(PKCandidatePanel.proof.visible && [hint.keyHint isEqualToString:@"⇥"]);
+    assert(PKCandidatePanel.proof.visible && [hint.keyHint isEqualToString:@"⇥ 轉換"]);
     assert([[hint.segments componentsJoinedByString:@""] isEqualToString:@"我好"] && [hint.replacedText isEqualToString:@"ji3cl3"]);
     assert([controller handleEvent:Key(@"\t", kVK_Tab) client:client]);
     assert([client.committed hasSuffix:@"hello "] && [client.marked isEqualToString:@"我好"]);
@@ -344,38 +493,79 @@ int main() {
     while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
 
     // A terminal cannot take back what it sent to the shell: no preview, and Tab stays a Tab.
-    client.bundle = @"com.googlecode.iterm2";
-    [controller handleEvent:Shift(YES) client:client];
-    [controller handleEvent:Shift(NO) client:client];
+    // An IMK client belongs to one app, so another app is another client.
+    FakeClient *shell = [[FakeClient alloc] init];
+    shell.bundle = @"com.apple.Terminal";
+    [controller handleEvent:Shift(YES) client:shell];
+    [controller handleEvent:Shift(NO) client:shell];
     for (NSString *key in @[ @"j", @"i", @"3" ]) {
-      assert(![controller handleEvent:Key(key) client:client]);
-      [client.committed appendString:key];
+      assert(![controller handleEvent:Key(key) client:shell]);
+      [shell.committed appendString:key];
     }
     assert(!PKCandidatePanel.shared.visible);
-    assert(![controller handleEvent:Key(@"\t", kVK_Tab) client:client]);
-    assert([client.committed hasSuffix:@"ji3"] && client.marked.length == 0);
-    [controller handleEvent:Shift(YES) client:client];
-    [controller handleEvent:Shift(NO) client:client];
-    client.bundle = @"org.projectkey.test";
+    assert(![controller handleEvent:Key(@"\t", kVK_Tab) client:shell]);
+    assert([shell.committed hasSuffix:@"ji3"] && shell.marked.length == 0);
+    [controller handleEvent:Shift(YES) client:shell];
+    [controller handleEvent:Shift(NO) client:shell];
 
-    // The reverse: English typed in 中 shows what Tab turns it into,
-    // and Tab puts the English in place of the composition and switches to 英.
+    // iTerm2 can, with a DEL for each key: from IMK's Tab and from the event tap's, in its terminal view.
+    // Its text fields take the replacement range as any app's do.
+    for (NSString *prompt in @[ @"", @"$ 好 ", @"user@host ~/Documents/GitHub/project % " ]) {
+      for (BOOL terminalView : {YES, NO}) {
+        for (BOOL tapped : {NO, YES}) {
+          FakeClient *iterm = [[FakeClient alloc] init];
+          iterm.bundle = @"com.googlecode.iterm2";
+          iterm.terminalView = terminalView;
+          [iterm.committed appendString:prompt];
+          [controller handleEvent:Shift(YES) client:iterm];
+          [controller handleEvent:Shift(NO) client:iterm];
+          assert(![controller willInterceptTabWithShift:NO]);  // no preview: Tab is the shell's
+          assert(![controller handleEvent:Key(@"\t", kVK_Tab) client:iterm]);
+          for (NSString *key in @[ @"s", @"u", @"3", @"c", @"l", @"3" ]) {
+            assert(![controller handleEvent:Key(key) client:iterm]);
+            [iterm.committed appendString:key];
+          }
+          assert(PKCandidatePanel.proof.visible);
+          assert([[PKCandidatePanel.proof.content.segments componentsJoinedByString:@""] isEqualToString:@"你好"]);
+          assert([controller willInterceptTabWithShift:NO] && ![controller willInterceptTabWithShift:YES]);
+          assert(tapped ? [controller handleInterceptedTabWithShift:NO]
+                        : [controller handleEvent:Key(@"\t", kVK_Tab) client:iterm]);
+          assert([iterm.committed isEqualToString:prompt] && [iterm.marked isEqualToString:@"你好"]);
+          assert([controller handleEvent:Key(@"\r", kVK_Return) client:iterm]);
+          assert([iterm.committed isEqualToString:[prompt stringByAppendingString:@"你好"]] && iterm.marked.length == 0);
+        }
+      }
+    }
+
+    // The reverse: English typed in 中 decodes inline without needing Tab (Return commits in 中),
+    // while Tab still commits the English and switches to 英.
     while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
     Type(controller, client, @"hello");
-    // The last syllable is still open: the hint has its own window beside the candidate window.
-    PKPanelContent *english = PKCandidatePanel.hint.content;
-    assert(PKCandidatePanel.hint.visible && PKCandidatePanel.shared.visible && [english.keyHint isEqualToString:@"⇥"]);
-    assert([english.segments.firstObject isEqualToString:@"hello"] && [english.replacedText isEqualToString:client.marked]);
+    assert([client.marked isEqualToString:@"hello"]);
+    assert(!PKCandidatePanel.hint.visible && PKCandidatePanel.shared.visible);
+    assert([controller handleEvent:Key(@"\r", kVK_Return) client:client]);
+    assert([client.committed hasSuffix:@"hello"] && client.marked.length == 0);
+    assert([controller handleEvent:Key(@"r") client:client]);  // still in 中
+    while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
+    Type(controller, client, @"hello");
+    assert([client.marked isEqualToString:@"hello"]);
     assert([controller handleEvent:Key(@"\t", kVK_Tab) client:client]);
     assert([client.committed hasSuffix:@"hello"] && client.marked.length == 0 && !PKCandidatePanel.hint.visible);
     assert(![controller handleEvent:Key(@"r") client:client]);  // now in 英
     [controller handleEvent:Shift(YES) client:client];
     [controller handleEvent:Shift(NO) client:client];
-    // Turned off in settings: no preview.
+    // With MixedInput on, inline English stays active even if ZhuyinToEnglish was turned off earlier.
     [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"ZhuyinToEnglish"];
     Type(controller, client, @"hello");
+    assert([client.marked isEqualToString:@"hello"] && !PKCandidatePanel.hint.visible);
+    while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
+    // With both MixedInput and ZhuyinToEnglish off: no inline English and no Tab preview.
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"MixedInput"];
+    Type(controller, client, @"hello");
+    assert(![client.marked isEqualToString:@"hello"]);
     assert(!PKCandidatePanel.hint.visible && (!PKCandidatePanel.proof.visible || PKCandidatePanel.proof.content.replacedText == nil));
     while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"MixedInput"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZhuyinToEnglish"];
     // Real Zhuyin is left alone, even when it spells something: "su " is ㄋㄧ as well as "su".
     Type(controller, client, @"su ");
@@ -401,20 +591,22 @@ int main() {
     assert(![controller handleInterceptedTabWithShift:YES]);
     assert([controller handleInterceptedTabWithShift:NO]);
     assert([client.marked isEqualToString:@"我"]);
+    assert(![controller syncCapsLockUnlessComposing]);  // the light waits for the composition's end
     while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
+    assert([controller syncCapsLockUnlessComposing]);
     // Terminals cannot replace text before the caret: English hint/Tab intercept must stay off.
-    [controller handleEvent:Shift(YES) client:client];
-    [controller handleEvent:Shift(NO) client:client];
-    client.bundle = @"com.apple.Terminal";
+    FakeClient *terminal = [[FakeClient alloc] init];
+    terminal.bundle = @"com.apple.Terminal";
+    [controller handleEvent:Shift(YES) client:terminal];
+    [controller handleEvent:Shift(NO) client:terminal];
     for (NSString *key in @[ @"j", @"i", @"3" ]) {
-      assert(![controller handleEvent:Key(key) client:client]);
-      [client.committed appendString:key];
+      assert(![controller handleEvent:Key(key) client:terminal]);
+      [terminal.committed appendString:key];
     }
     assert(![controller willInterceptTabWithShift:NO]);
     assert(![controller handleInterceptedTabWithShift:NO]);
-    [controller handleEvent:Shift(YES) client:client];
-    [controller handleEvent:Shift(NO) client:client];
-    client.bundle = @"org.projectkey.test";
+    [controller handleEvent:Shift(YES) client:terminal];
+    [controller handleEvent:Shift(NO) client:terminal];
 
     // With its setting on (off by default), each Caps Lock press switches 中/英; the lock it
     // leaves on does not capitalize.
@@ -458,7 +650,7 @@ int main() {
     assert([controller handleEvent:Key(@"3") client:client]);
     assert([client.marked isEqualToString:@"我"]);
     assert(client.lastSetMarkedReplacementRange.location == NSNotFound &&
-           client.lastSetMarkedReplacementRange.length == NSNotFound);
+           client.lastSetMarkedReplacementRange.length == 0);
     assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
     client.throwOnSubstring = NO;
     client.throwOnLineRect = NO;
@@ -483,7 +675,132 @@ int main() {
     [controller commitComposition:client];
     assert(client.marked.length == 0 && client.emptyInsertCount == 0 && client.emptyMarkedClearCount > 0);
     assert(client.lastSetMarkedReplacementRange.location == NSNotFound &&
-           client.lastSetMarkedReplacementRange.length == NSNotFound);
+           client.lastSetMarkedReplacementRange.length == 0);
+
+    // A host clearing its display alone leaves the first reading in the engine.
+    Type(controller, client, @"j");
+    assert([client.marked isEqualToString:@"ㄨ"]);
+    client.marked = @"";
+    Type(controller, client, @"i");
+    assert([client.marked isEqualToString:@"ㄨㄛ"]);
+    Type(controller, client, @"3");
+    assert([client.marked isEqualToString:@"我"]);
+    assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+
+    // In contrast, each session boundary drops the pending first reading.
+    auto checkInterruptedReading = [&](auto interrupt) {
+      Type(controller, client, @"j");
+      assert([client.marked isEqualToString:@"ㄨ"]);
+      interrupt();
+      Type(controller, client, @"i");
+      assert([client.marked isEqualToString:@"ㄛ"]);
+      assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    };
+    checkInterruptedReading([&] { [controller commitComposition:client]; });
+    checkInterruptedReading([&] { assert(![controller handleEvent:nil client:client]); });
+    checkInterruptedReading([&] { [controller activateServer:client]; });
+    checkInterruptedReading([&] {
+      [controller deactivateServer:client];
+      [controller activateServer:client];
+    });
+
+    // Browser search fields can end the mark immediately after the first input.
+    FakeClient *search = [[FakeClient alloc] init];
+    search.bundle = @"com.google.Chrome";
+    auto interruptSearch = [&] {
+      [search.committed setString:@""];
+      Type(controller, search, @"j");
+      assert([search.marked isEqualToString:@"ㄨ"]);
+      [controller commitComposition:search];
+    };
+    interruptSearch();
+    Type(controller, search, @"i3");
+    assert([search.marked isEqualToString:@"我"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    interruptSearch();
+    [search.committed setString:@"ㄨ"];
+    Type(controller, search, @"i");
+    assert(search.committed.length == 0 && [search.marked isEqualToString:@"ㄨㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    // Chromium never lets IMK read the kept symbol back; a caret still before it
+    // shows that only the focus moved.
+    [search.committed setString:@""];
+    Type(controller, search, @"j");
+    assert([search.marked isEqualToString:@"ㄨ"] && search.markedCaret == 0);
+    [controller commitComposition:search];
+    [search.committed setString:@"ㄨ"];
+    search.caretAtStart = YES;
+    search.throwOnSubstring = YES;
+    Type(controller, search, @"i");
+    assert(search.committed.length == 0 && [search.marked isEqualToString:@"ㄨㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    // Instagram swaps in a new field with an icon beside the text, which moves it sideways.
+    interruptSearch();
+    [search.committed setString:@"ㄨ"];
+    search.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(246, 600, 0, 20); };
+    Type(controller, search, @"i");
+    assert(search.committed.length == 0 && [search.marked isEqualToString:@"ㄨㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    // Another field on the same line is farther away.
+    search.lineRectForIndex = nil;
+    interruptSearch();
+    search.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(355, 600, 0, 20); };
+    Type(controller, search, @"i");
+    assert([search.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    search.lineRectForIndex = nil;
+    search.caretAtStart = NO;
+    search.throwOnSubstring = NO;
+    // Safari does not report the lost mark: the symbol is plain text by the next key.
+    search.bundle = @"com.apple.Safari";
+    [controller activateServer:search];
+    [search.committed setString:@""];
+    Type(controller, search, @"j");
+    [search.committed setString:@"ㄨ"];
+    search.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(246, 600, 0, 20); };
+    Type(controller, search, @"i");
+    assert(search.committed.length == 0 && [search.marked isEqualToString:@"ㄨㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    search.lineRectForIndex = nil;
+    search.bundle = @"com.google.Chrome";
+    [controller activateServer:search];
+    interruptSearch();
+    [search.committed setString:@"X"];
+    Type(controller, search, @"i");
+    assert([search.committed isEqualToString:@"X"] && [search.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    interruptSearch();
+    [search.committed setString:@"漢"];
+    search.throwOnSubstring = YES;
+    search.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(218, 600, 0, 20); };
+    Type(controller, search, @"i");
+    assert([search.committed isEqualToString:@"漢"] && [search.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    search.throwOnSubstring = NO;
+    interruptSearch();
+    search.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(400, 600, 0, 20); };
+    Type(controller, search, @"i");
+    assert([search.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    interruptSearch();
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    Type(controller, search, @"i");
+    assert([search.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+
+    interruptSearch();
+    [controller deactivateServer:search];
+    [controller activateServer:search];
+    Type(controller, search, @"i3");
+    assert([search.marked isEqualToString:@"我"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:search];
+    interruptSearch();
+    FakeClient *another = [[FakeClient alloc] init];
+    another.bundle = search.bundle;
+    another.lineRectForIndex = search.lineRectForIndex;
+    Type(controller, another, @"i");
+    assert([another.marked isEqualToString:@"ㄛ"]);
+    [controller handleEvent:Key(@"\x1b", kVK_Escape) client:another];
 
     // Floating panels (e.g. Raycast) may re-activate without a prior deactivateServer:;
     // activateServer: must clear stale composition/choosing state so Delete passes through to the app.
@@ -504,14 +821,114 @@ int main() {
     assert(![controller handleEvent:nil client:client]);
     assert(client.marked.length == 0);
 
-    // Single bundleIdentifier lookup per handleEvent: (no redundant XPC round-trips).
-    client.bundleLookupCount = 0;
-    assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:client]);
-    assert(client.bundleLookupCount == 1);
+    // The bundle identifier is a synchronous XPC call: read once per client and on activation,
+    // not on every key, while privacy and terminal policy still follow each new client at once.
+    {
+      client.bundleLookupCount = 0;
+      for (int i = 0; i < 2; i++) {
+        assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:client]);
+        assert(![controller handleEvent:Key(@"\x7f", kVK_Delete, 0, NSEventTypeKeyUp) client:client]);
+        [controller handleEvent:Shift(YES) client:client];
+        [controller handleEvent:Shift(NO) client:client];
+      }
+      assert(client.bundleLookupCount == 0);
+      assert([controller handleEvent:Key(@"r") client:client]);  // an even number of Shift presses: back in 中
+      while (client.marked.length) [controller handleEvent:Key(@"\x1b", kVK_Escape) client:client];
+      assert(client.bundleLookupCount == 0);
 
-    // Candidate panel stays at the composition's start on one line, follows the caret/active
-    // segment once the composition wraps onto another line, and falls back to index 0 when
-    // a client gives an empty or origin-zero rect for non-zero indices.
+      [controller activateServer:client];
+      assert(client.bundleLookupCount == 1);
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:client]);
+      assert(client.bundleLookupCount == 1);
+
+      FakeClient *vault = [[FakeClient alloc] init];
+      vault.bundle = @"com.1password.1password";
+      ProjectKey::DiagLog::Shared().clear();
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:vault]);
+      assert(vault.bundleLookupCount == 1);
+      assert(ProjectKey::DiagLog::Shared().formatReport().find("privacy_pause\tcom.1password.1password") != std::string::npos);
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:vault]);
+      assert(vault.bundleLookupCount == 1);
+
+      FakeClient *shell = [[FakeClient alloc] init];
+      shell.bundle = @"com.apple.Terminal";
+      ProjectKey::DiagLog::Shared().clear();
+      [controller handleEvent:Shift(YES) client:shell];
+      [controller handleEvent:Shift(NO) client:shell];
+      assert(shell.bundleLookupCount == 1);
+      assert(ProjectKey::DiagLog::Shared().formatReport().find("privacy_resume\tcom.apple.Terminal") != std::string::npos);
+      for (NSString *key in @[ @"j", @"i", @"3" ]) {
+        assert(![controller handleEvent:Key(key) client:shell]);
+        [shell.committed appendString:key];
+      }
+      assert(![controller willInterceptTabWithShift:NO]);
+      [controller handleEvent:Shift(YES) client:shell];
+      [controller handleEvent:Shift(NO) client:shell];
+      assert(shell.bundleLookupCount == 1);
+
+      // An unreadable identifier is not kept: each event asks again, and learning stays paused until it reads.
+      FakeClient *unknown = [[FakeClient alloc] init];
+      unknown.bundle = nil;
+      ProjectKey::DiagLog::Shared().clear();
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:unknown]);
+      assert(ProjectKey::DiagLog::Shared().formatReport().find("privacy_pause") != std::string::npos);
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:unknown]);
+      NSUInteger unreadLookups = unknown.bundleLookupCount;
+      assert(unreadLookups >= 2);
+      unknown.bundle = @"org.projectkey.test";
+      ProjectKey::DiagLog::Shared().clear();
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:unknown]);
+      assert(ProjectKey::DiagLog::Shared().formatReport().find("privacy_resume\torg.projectkey.test") != std::string::npos);
+      NSUInteger readLookups = unknown.bundleLookupCount;
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:unknown]);
+      assert(unknown.bundleLookupCount == readLookups);
+      ProjectKey::DiagLog::Shared().clear();
+    }
+
+    // The menu opens with the current mode, read-only, as the Windows language bar words it.
+    {
+      NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+      [prefs setInteger:1 forKey:@"InterfaceLanguage"];  // 繁體中文 interface
+      [prefs setBool:NO forKey:PKFullWidthToggleKey];
+      auto modeStatus = [&] {
+        NSMenu *menu = [controller menu];
+        assert(menu.itemArray.count >= 2);
+        NSMenuItem *status = menu.itemArray[0];
+        assert(!status.enabled && status.action == nil);
+        assert(menu.itemArray[1].separatorItem);
+        return status.title;
+      };
+      assert(![controller handleEvent:Key(@"\x7f", kVK_Delete) client:client]);
+      assert([modeStatus() isEqualToString:@"繁體中文"]);
+      [controller handleEvent:Shift(YES) client:client];
+      [controller handleEvent:Shift(NO) client:client];
+      assert([modeStatus() isEqualToString:@"英文"]);
+      [controller handleEvent:Shift(YES) client:client];
+      [controller handleEvent:Shift(NO) client:client];
+      [prefs setBool:YES forKey:PKSimplifiedKey];
+      [prefs setBool:NO forKey:PKTraditionalChineseKey];
+      assert([modeStatus() isEqualToString:@"簡體中文"]);
+      [prefs removeObjectForKey:PKSimplifiedKey];
+      [prefs removeObjectForKey:PKTraditionalChineseKey];
+      [prefs setBool:YES forKey:PKFullWidthToggleKey];
+      assert([modeStatus() isEqualToString:@"繁體中文 · 半形"]);
+      assert([controller handleEvent:Key(@" ", kVK_Space, NSEventModifierFlagShift) client:client]);
+      assert([modeStatus() isEqualToString:@"繁體中文 · 全形"]);
+      [prefs setInteger:2 forKey:@"InterfaceLanguage"];  // 简体中文 interface
+      assert([modeStatus() isEqualToString:@"繁体中文 · 全角"]);
+      [prefs setInteger:3 forKey:@"InterfaceLanguage"];  // English interface
+      assert([modeStatus() isEqualToString:@"Traditional Chinese · Full width"]);
+      [prefs setInteger:4 forKey:@"InterfaceLanguage"];  // Japanese interface
+      assert([modeStatus() isEqualToString:@"繁体字中国語 · 全角"]);
+      assert([controller handleEvent:Key(@" ", kVK_Space, NSEventModifierFlagShift) client:client]);
+      assert([modeStatus() isEqualToString:@"繁体字中国語 · 半角"]);
+      [prefs setInteger:3 forKey:@"InterfaceLanguage"];
+      assert([modeStatus() isEqualToString:@"Traditional Chinese · Half width"]);
+      [prefs removeObjectForKey:PKFullWidthToggleKey];
+      [prefs removeObjectForKey:@"InterfaceLanguage"];
+    }
+
+    // Track the insertion point on the same line, across wraps and after cursor movement.
     [NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"ProofPreview"];
     client.lineRectForIndex = ^NSRect(NSUInteger index) {
       return NSMakeRect(200 + index * 14, 600, 0, 20);
@@ -519,7 +936,7 @@ int main() {
     // 電腦, not 今天: by now 今天 may come out as the date macro, whose length the indices below can't assume.
     Type(controller, client, @"2u04sl3");  // 電腦: all on one line
     assert(PKCandidatePanel.shared.visible);
-    assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(200, 600, 0, 20)));
+    assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(200 + 2 * 14, 600, 0, 20)));
     client.lineRectForIndex = ^NSRect(NSUInteger index) {
       if (index < 2) return NSMakeRect(700 + index * 14, 600, 0, 20);
       return NSMakeRect(40 + (index - 2) * 14, 580, 0, 20);
@@ -527,22 +944,232 @@ int main() {
     Type(controller, client, @"su3cl3");  // 電腦你好: wrapped onto line 2 (y = 580)
     assert([client.marked length] == 4);
     assert(PKCandidatePanel.shared.visible);
-    assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(40 + 14, 580, 0, 20)));
+    assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(40 + 2 * 14, 580, 0, 20)));
     assert([controller handleEvent:Key(@"", kVK_LeftArrow) client:client]);
     assert([controller handleEvent:Key(@" ", kVK_Space) client:client]);  // choosing on line 2
-    assert(NSMinY(PKCandidatePanel.shared.anchorRect) == 580 && NSMinX(PKCandidatePanel.shared.anchorRect) >= 40);
+    assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, client.lineRectForIndex(client.markedCaret)));
     assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);  // close candidates
     assert([controller handleEvent:Key(@"", kVK_Home) client:client]);
     assert([controller handleEvent:Key(@"", kVK_RightArrow) client:client]);  // caret back on line 1
-    assert(NSEqualRects(PKCandidatePanel.proof.anchorRect, NSMakeRect(700, 600, 0, 20)));
+    assert(NSEqualRects(PKCandidatePanel.proof.anchorRect, NSMakeRect(700 + 14, 600, 0, 20)));
+    // A client may reject the end offset but know the final character's position.
+    client.lineRectForIndex = ^NSRect(NSUInteger index) {
+      return index == 4 ? NSZeroRect : NSMakeRect(700 + index * 14, 600, 0, 20);
+    };
+    assert([controller handleEvent:Key(@"", kVK_End) client:client]);
+    assert(NSEqualRects(PKCandidatePanel.proof.anchorRect, NSMakeRect(700 + 4 * 14, 600, 0, 20)));
+    assert([controller handleEvent:Key(@"", kVK_Home) client:client]);
     client.lineRectForIndex = ^NSRect(NSUInteger index) {
       return index == 0 ? NSMakeRect(700, 600, 0, 20) : NSMakeRect(0, 0, 0, 20);
     };
     assert([controller handleEvent:Key(@"", kVK_End) client:client]);
-    assert(NSEqualRects(PKCandidatePanel.proof.anchorRect, NSMakeRect(700, 600, 0, 20)));
+    assert(NSEqualRects(PKCandidatePanel.proof.anchorRect, NSMakeRect(700 + 4 * 20, 600, 0, 20)));
     while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    // A web editor can return the previous layout until the key event finishes.
+    // Its inline coordinates point near the start, not at the insertion point.
+    client.layoutRange = NSMakeRange(37, 2);
+    client.documentRect = ^NSRect(NSRange range) {
+      assert(range.length == 0 && range.location >= 37);
+      return NSMakeRect(753 + (range.location - 37) * 14, 600, 0, 20);
+    };
+    Type(controller, client, @"2u04sl3");  // 電腦
+    assert(NSMinX(PKCandidatePanel.shared.anchorRect) == 781);
+    Type(controller, client, @"u");  // ㄧ
+    assert(client.markedCaret == 3);
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 781);
+    client.layoutRange = NSMakeRange(37, 3);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 781);
+    if (PKCandidatePanel.shared.visible) assert(NSMinX(PKCandidatePanel.shared.anchorRect) == 781);
+    client.documentRect = ^NSRect(NSRange range) {
+      if (!range.length) return NSZeroRect;
+      return NSMakeRect(753 + (range.location - 37) * 14, 600, 14, 20);
+    };
+    client.layoutRange = NSMakeRange(37, 2);
+    assert([controller handleEvent:Key(@"", kVK_Delete) client:client]);
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 781);
+    while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    client.documentRect = nil;
+    // Electron exposes the two converted characters, but no inline geometry
+    // for the pending reading or the insertion point, even after layout.
+    client.lineRectForIndex = ^NSRect(NSUInteger index) {
+      return index < 2 ? NSMakeRect(555 + index * 14, 622, 1, 13) : NSZeroRect;
+    };
+    Type(controller, client, @"2u04sl3");
+    assert(NSMinX(PKCandidatePanel.shared.anchorRect) == 583);
+    Type(controller, client, @"u");
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 583);
+    Type(controller, client, @"0");
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 583);
+    while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    // A nonempty but stale rectangle must not pull the panel back to the
+    // beginning of the line. The next layout notification supplies the real x.
+    __block CGFloat reported = 600;
+    client.lineRectForIndex = ^NSRect(NSUInteger index) {
+      return NSMakeRect(reported, 500, 1, 20);
+    };
+    Type(controller, client, @"2u04sl3");
+    CGFloat beforeX = NSMinX(PKCandidatePanel.shared.anchorRect);
+    reported = beforeX - 50;
+    Type(controller, client, @"su3");  // converted syllable advances even if the host stalls
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) > beforeX);
+    reported = beforeX + 14;
+    // The recheck is a dispatch_after on the main queue; a busy machine delivers it later than a fixed wait.
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+         NSMinX(PKCandidatePanel.proof.anchorRect) != reported && limit.timeIntervalSinceNow > 0;) {
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == reported);
+    while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    // The independent input window stays at the placeholder even as the
+    // sentence grows, and follows the field if the host scrolls.
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:PKInputWindowKey];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:PKTypingCandidatesKey];
+    // #65: the placeholder can have a plausible but stale position during keyDown.
+    __block int samples = 0;
+    client.lineRectForIndex = ^NSRect(NSUInteger) {
+      if (++samples == 1) return NSMakeRect(8, 24, 1, 20);
+      return NSMakeRect(reported, 500, 1, 20);
+    };
+    Type(controller, client, @"su3");
+    assert(!PKCandidatePanel.shared.visible && !PKCandidatePanel.proof.visible);
+    reported = 620;
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+         !PKCandidatePanel.proof.visible && limit.timeIntervalSinceNow > 0;) {
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(PKCandidatePanel.proof.visible);
+    if (PKCandidatePanel.shared.visible) assert(NSMinX(PKCandidatePanel.shared.anchorRect) == reported);
+    assert(client.markedCaret == 0 && NSMinX(PKCandidatePanel.proof.anchorRect) == reported);
+    Type(controller, client, @"cl3u");
+    assert([client.marked isEqualToString:@"\u3000"] && NSMinX(PKCandidatePanel.proof.anchorRect) == reported);
+    // A transient terminal coordinate during the next key must not move either panel.
+    reported = 8;
+    Type(controller, client, @"0");
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == 620);
+    if (PKCandidatePanel.shared.visible) assert(NSMinX(PKCandidatePanel.shared.anchorRect) == 620);
+    reported = 650;  // genuine scroll after layout
+    for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+         NSMinX(PKCandidatePanel.proof.anchorRect) != reported && limit.timeIntervalSinceNow > 0;) {
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(NSMinX(PKCandidatePanel.proof.anchorRect) == reported);
+    while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:PKInputWindowKey];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:PKTypingCandidatesKey];
     client.lineRectForIndex = nil;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ProofPreview"];
+
+    // Switching to an app (e.g. Chrome) before an input field is focused fires activateServer:
+    // with an invalid lineRect: the mode indicator must not flash at the bottom-left corner,
+    // and should appear once when the user subsequently clicks an input field.
+    id savedShowMode = [NSUserDefaults.standardUserDefaults objectForKey:PKShowModeOnFocusKey];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:PKShowModeOnFocusKey];
+    [PKModeIndicator.shared hide];
+    client.lineRectForIndex = ^NSRect(NSUInteger) { return NSZeroRect; };
+    [controller activateServer:client];
+    assert(!PKModeIndicator.shared.visible);
+    client.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(0, 0, 0, 20); };
+    [controller activateServer:client];
+    assert(!PKModeIndicator.shared.visible);
+    client.throwOnLineRect = YES;
+    [controller activateServer:client];
+    assert(!PKModeIndicator.shared.visible);
+    client.throwOnLineRect = NO;
+    client.lineRectForIndex = ^NSRect(NSUInteger) { return NSMakeRect(320, 520, 0, 20); };
+    [controller activateServer:client];
+    assert(PKModeIndicator.shared.visible && NSMinX(PKModeIndicator.shared.frame) == 320);
+    [PKModeIndicator.shared hide];
+    client.lineRectForIndex = nil;
+    if (savedShowMode) {
+      [NSUserDefaults.standardUserDefaults setObject:savedShowMode forKey:PKShowModeOnFocusKey];
+    } else {
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:PKShowModeOnFocusKey];
+    }
+
+    // Issue #65: with inline candidates off in an async-layout host (e.g. LINE), the first
+    // candidate lookup can receive NSZeroRect before layout settles. Wait for the deferred
+    // anchor check instead of flashing at (0, 0) and gliding up from the bottom-left corner.
+    {
+      [NSUserDefaults.standardUserDefaults setBool:NO forKey:PKTypingCandidatesKey];
+      [NSUserDefaults.standardUserDefaults setInteger:2 forKey:@"ProofPreview"];
+      [NSUserDefaults.standardUserDefaults setInteger:2 forKey:@"ChoosingProof"];
+      [PKCandidatePanel.shared hide];
+      [PKCandidatePanel.proof hide];
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+
+      auto waitForCandidates = [] {
+        for (NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+             !PKCandidatePanel.shared.visible && limit.timeIntervalSinceNow > 0;) {
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+        assert(PKCandidatePanel.shared.visible);
+      };
+      __block NSRect asyncRect = NSZeroRect;
+      client.lineRectForIndex = ^NSRect(NSUInteger) { return asyncRect; };
+      Type(controller, client, @"su3");  // 你
+      assert(!PKCandidatePanel.shared.visible);
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      assert(!PKCandidatePanel.shared.visible);  // deferred while anchor is NSZeroRect
+
+      asyncRect = NSMakeRect(620, 420, 0, 20);
+      waitForCandidates();
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, asyncRect));
+      assert([PKCandidatePanel.shared valueForKey:@"morphTimer"] == nil);
+      while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+
+      // A host that never reports valid geometry still shows the panel after the retry,
+      // and a subsequent valid anchor snaps instead of gliding from (0, 0).
+      asyncRect = NSZeroRect;
+      Type(controller, client, @"su3");
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      assert(!PKCandidatePanel.shared.visible);
+      waitForCandidates();
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSZeroRect));
+      [PKCandidatePanel.shared show:PKCandidatePanel.shared.content below:NSMakeRect(620, 420, 0, 20)];
+      assert([PKCandidatePanel.shared valueForKey:@"morphTimer"] == nil);
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(620, 420, 0, 20)));
+      while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+
+      // LINE can initially return nonzero screen coordinates for the first character.
+      asyncRect = NSMakeRect(8, 24, 0, 20);
+      Type(controller, client, @"su3cl3");
+      assert([controller handleEvent:Key(@"", kVK_Home) client:client]);
+      assert(client.markedCaret == 0);
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      assert(!PKCandidatePanel.shared.visible);
+      asyncRect = NSMakeRect(620, 420, 0, 20);
+      waitForCandidates();
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, asyncRect));
+      [PKCandidatePanel.shared show:PKCandidatePanel.shared.content below:NSMakeRect(680, 450, 0, 20)];
+      assert([PKCandidatePanel.shared valueForKey:@"morphTimer"] == nil);
+      while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+
+      // At the start of a composition (panelCaret == 0), fall back to the first grapheme's
+      // glyph bounds when zero-length firstRectForCharacterRange: returns NSZeroRect.
+      [PKCandidatePanel.shared hide];
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+      client.lineRectForIndex = ^NSRect(NSUInteger) { return NSZeroRect; };
+      client.layoutRange = NSMakeRange(10, 1);
+      client.documentRect = ^NSRect(NSRange range) {
+        if (!range.length) return NSZeroRect;
+        return NSMakeRect(500, 480, 16, 20);
+      };
+      Type(controller, client, @"su3");
+      assert([controller handleEvent:Key(@"", kVK_LeftArrow) client:client]);
+      assert(client.markedCaret == 0);
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      waitForCandidates();
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, NSMakeRect(500, 480, 0, 20)));
+      while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+
+      client.documentRect = nil;
+      client.lineRectForIndex = nil;
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:PKTypingCandidatesKey];
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ProofPreview"];
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ChoosingProof"];
+    }
 
     // deactivateServer: drops the retained client proxy so a stale Tab intercept cannot touch it.
     Type(controller, client, @"hello");
@@ -551,7 +1178,7 @@ int main() {
     assert(![controller handleInterceptedTabWithShift:NO]);
 
     // Bare test executables have no bundle identifier: Tab intercept service stays inactive.
-    PKStartTabInterceptService();
+    PKStartInputServices();
     assert(!PKTabEventTapActive());
 
     // Hotkey matching helpers: lone modifiers (distinguishing left/right), function keys, and combos.
@@ -593,15 +1220,14 @@ int main() {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:PKSimplifiedKeyCodeKey];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:PKSimplifiedModifiersKey];
 
-    // Custom EmojiKey: ~ types ～ into the composition, while custom Ctrl+E sets KeyEvent::emojiList.
+    // Custom EmojiKey: ~ commits standalone ～ immediately, while custom Ctrl+E sets KeyEvent::emojiList.
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:PKEmojiListKey];
     [NSUserDefaults.standardUserDefaults setInteger:kVK_ANSI_E forKey:PKEmojiKeyCodeKey];
     [NSUserDefaults.standardUserDefaults setInteger:NSEventModifierFlagControl forKey:PKEmojiModifiersKey];
     [client.committed setString:@""];
     assert([controller handleEvent:Key(@"~", kVK_ANSI_Grave, NSEventModifierFlagShift) client:client]);
-    assert([client.marked isEqualToString:@"～"]);
+    assert(client.marked.length == 0);
     assert(!PKCandidatePanel.shared.visible);
-    assert([controller handleEvent:Key(@"\r", kVK_Return) client:client]);
     assert([client.committed isEqualToString:@"～"]);
     assert(ProjectKey::MatchesShortcut(
         {static_cast<uint16_t>([NSUserDefaults.standardUserDefaults integerForKey:PKEmojiKeyCodeKey]),
@@ -638,6 +1264,641 @@ int main() {
     for (NSString *key in @[PKKeyboardLayoutKey, PKTypingCandidatesKey, PKDigitPicksKey, PKCompositionLimitKey]) {
       [prefs removeObjectForKey:key];
     }
+    // On-screen keyboard (#38): menu toggle, full Zhuyin sentence typing + commit, idle punctuation,
+    // idle backspace, ABC + Shift page, and ensuring hardware typing is unaffected when hidden.
+    {
+      [prefs setInteger:0 forKey:@"ProofPreview"];  // exercise the composing keyboard with its proof row visible
+      FakeClient *oskClient = [FakeClient new];
+      PKInputController *oskController = [[PKInputController alloc] init];
+      [oskController activateServer:oskClient];
+      // Prime client binding as a focused field does.
+      assert(![oskController handleEvent:Key(@"", 0) client:oskClient]);
+
+      NSMenu *initialMenu = [oskController menu];
+      NSMenuItem *oskItem = [initialMenu itemWithTitle:@"螢幕鍵盤"];
+      assert(ProjectKey::kOnScreenKeyboardInMenu ? oskItem.action == @selector(toggleOnScreenKeyboard:) && oskItem.state == NSControlStateValueOff
+                                                 : oskItem == nil);
+      assert(!PKOnScreenKeyboard.shared.visible);
+
+      [oskController toggleOnScreenKeyboard:nil];
+      assert(PKOnScreenKeyboard.shared.visible);
+      assert(!ProjectKey::kOnScreenKeyboardInMenu || [[oskController menu] itemWithTitle:@"螢幕鍵盤"].state == NSControlStateValueOn);
+
+      PKOnScreenKeyboard *osk = PKOnScreenKeyboard.shared;
+      // Avoid 今天, which can expand to a date macro.
+      for (NSString *k in @[ @"ㄉ", @"ㄧ", @"ㄢ", @"ˋ", @"ㄋ", @"ㄠ", @"ˇ" ]) {
+        assert([osk tapKeyWithLabel:k]);
+      }
+      assert(oskClient.marked.length > 0);
+      assert(!PKCandidatePanel.shared.visible);
+      assert([osk tapKeyWithLabel:@"送出 ⏎"]);
+      assert(!oskClient.marked.length);
+      assert([oskClient.committed isEqualToString:@"電腦"]);
+
+      assert([osk tapIdlePunctuation:@"！"]);
+      assert([oskClient.committed isEqualToString:@"電腦！"]);
+      assert([osk tapKeyWithLabel:@"⌫"]);
+      assert([oskClient.committed isEqualToString:@"電腦"]);
+
+      assert([osk tapKeyWithLabel:@"ABC"]);
+      assert([osk tapKeyWithLabel:@"⇧"]);
+      assert([osk tapKeyWithLabel:@"H"]);
+      assert([osk tapKeyWithLabel:@"i"]);
+      assert([oskClient.committed isEqualToString:@"電腦Hi"]);
+      assert([osk tapKeyWithLabel:@"中"]);
+
+      [oskController toggleOnScreenKeyboard:nil];
+      assert(!PKOnScreenKeyboard.shared.visible);
+      assert(!ProjectKey::kOnScreenKeyboardInMenu || [[oskController menu] itemWithTitle:@"螢幕鍵盤"].state == NSControlStateValueOff);
+      [prefs removeObjectForKey:@"ProofPreview"];
+    }
+
+    // Keypad keys type themselves even without the numeric pad flag, as Deskflow sends them;
+    // the digit row stays Zhuyin.
+    FakeClient *keypadClient = [FakeClient new];
+    PKInputController *keypad = [[PKInputController alloc] init];
+    struct { NSString *characters; unsigned short keyCode; } keypadKeys[] = {
+        {@"0", kVK_ANSI_Keypad0}, {@"1", kVK_ANSI_Keypad1}, {@"2", kVK_ANSI_Keypad2}, {@"3", kVK_ANSI_Keypad3},
+        {@"4", kVK_ANSI_Keypad4}, {@"5", kVK_ANSI_Keypad5}, {@"6", kVK_ANSI_Keypad6}, {@"7", kVK_ANSI_Keypad7},
+        {@"8", kVK_ANSI_Keypad8}, {@"9", kVK_ANSI_Keypad9}, {@".", kVK_ANSI_KeypadDecimal},
+        {@"*", kVK_ANSI_KeypadMultiply}, {@"+", kVK_ANSI_KeypadPlus}, {@"/", kVK_ANSI_KeypadDivide},
+        {@"-", kVK_ANSI_KeypadMinus}, {@"=", kVK_ANSI_KeypadEquals}};
+    for (auto &key : keypadKeys) {
+      for (NSEventModifierFlags flags : {NSEventModifierFlags(0), NSEventModifierFlags(NSEventModifierFlagNumericPad)}) {
+        assert(![keypad handleEvent:Key(key.characters, key.keyCode, flags) client:keypadClient]);
+        assert(!keypadClient.marked.length);
+      }
+    }
+    assert([keypad handleEvent:Key(@"1", kVK_ANSI_1) client:keypadClient]);
+    assert([keypadClient.marked isEqualToString:@"ㄅ"]);
+    [keypad handleEvent:Key(@"\x1b", kVK_Escape) client:keypadClient];
+
+    // 送出後重選注音詞: Shift+Delete right after a sentence is sent replaces a word of it in the document.
+    {
+      [prefs setBool:YES forKey:@"ZhuyinReconversion"];
+      FakeClient *reviewClient = [FakeClient new];
+      PKInputController *review = [[PKInputController alloc] init];
+      [reviewClient.committed setString:@"前"];
+      Type(review, reviewClient, @"t/6g4");
+      assert([review handleEvent:Key(@"\r", kVK_Return) client:reviewClient]);
+      NSString *sent = [reviewClient.committed copy];
+      assert(sent.length == 3);
+      assert([review handleEvent:Key(@"\x7f", kVK_Delete, NSEventModifierFlagShift) client:reviewClient]);
+      assert(PKCandidatePanel.shared.visible && [reviewClient.committed isEqualToString:sent]);
+      NSString *word = PKCandidatePanel.shared.content.rows[0][0];
+      assert([review handleEvent:Key(@"\r", kVK_Return) client:reviewClient]);
+      assert([reviewClient.committed isEqualToString:[@"前" stringByAppendingString:word]]);
+      assert(![reviewClient.committed isEqualToString:sent] && !reviewClient.marked.length);
+      assert(!PKCandidatePanel.shared.visible);
+      [prefs removeObjectForKey:@"ZhuyinReconversion"];
+    }
+
+    // Sandboxed per-app IntlDataCache invalidation (Issue #77): removes only stale per-app pairs
+    // missing Project Key NUL-terminated markers while leaving global, up-to-date, unrelated,
+    // non-regular, unreadable, oversized, and symlinked files alone.
+    {
+      namespace fs = std::filesystem;
+      fs::path systemCacheDir = ProjectKey::DarwinUserCacheDirectory();
+      assert(!systemCacheDir.empty() && fs::is_directory(systemCacheDir));
+
+      std::string tmpl = (fs::temp_directory_path() / "projectkey-intlcache-XXXXXX").string();
+      char *created = mkdtemp(tmpl.data());
+      assert(created != nullptr);
+      fs::path root(created);
+      auto writeBytes = [](const fs::path &path, const std::string &bytes) {
+        std::ofstream out(path, std::ios::binary);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        assert(out.good());
+      };
+
+      const std::string bundleID = "org.projectkey.inputmethod.ProjectKey";
+      const std::string bundlePath = "/Users/test/Library/Input Methods/ProjectKey.app";
+      const std::string modeID = "org.projectkey.inputmethod.ProjectKey.Bopomofo";
+      const std::vector<std::string> markers = {bundleID, bundlePath, modeID};
+
+      // Top-level global cache (missing markers) must never be removed.
+      writeBytes(root / ProjectKey::kIntlDataCacheHeader, "global-header");
+      writeBytes(root / ProjectKey::kIntlDataCacheIndex, "global-stale-index");
+
+      // 1. Stale sandboxed app cache: both .le and .le.kbdx removed; sibling files preserved.
+      fs::path staleApp = root / "com.example.stale";
+      fs::create_directory(staleApp);
+      writeBytes(staleApp / ProjectKey::kIntlDataCacheHeader, "stale-header");
+      writeBytes(staleApp / ProjectKey::kIntlDataCacheIndex, std::string("hdr\0other.ime\0", 14));
+      writeBytes(staleApp / "com.apple.scriptmanager2.le.cache", "keep-me");
+
+      // 2. Prefix collision / relocated bundle path: modeID alone must not satisfy bundleID, and
+      //    old /Library path or .app.staging suffix must not satisfy bundlePath.
+      fs::path prefixApp = root / "com.example.prefix";
+      fs::create_directory(prefixApp);
+      writeBytes(prefixApp / ProjectKey::kIntlDataCacheHeader, "prefix-header");
+      std::string prefixIndex("\x18\0", 2);
+      prefixIndex += modeID;
+      prefixIndex.push_back('\0');
+      prefixIndex += bundlePath;
+      prefixIndex.push_back('\0');
+      writeBytes(prefixApp / ProjectKey::kIntlDataCacheIndex, prefixIndex);
+
+      fs::path stagingApp = root / "com.example.staging";
+      fs::create_directory(stagingApp);
+      writeBytes(stagingApp / ProjectKey::kIntlDataCacheHeader, "staging-header");
+      writeBytes(stagingApp / ProjectKey::kIntlDataCacheIndex,
+                 bundleID + '\0' + modeID + '\0' + bundlePath + ".staging" + '\0');
+
+      fs::path relocatedApp = root / "com.example.relocated";
+      fs::create_directory(relocatedApp);
+      writeBytes(relocatedApp / ProjectKey::kIntlDataCacheHeader, "reloc-header");
+      std::string relocatedIndex;
+      relocatedIndex += bundleID;
+      relocatedIndex.push_back('\0');
+      relocatedIndex += modeID;
+      relocatedIndex.push_back('\0');
+      relocatedIndex += "/Library/Input Methods/ProjectKey.app";
+      relocatedIndex.push_back('\0');
+      writeBytes(relocatedApp / ProjectKey::kIntlDataCacheIndex, relocatedIndex);
+
+      // 3. Up-to-date sandboxed app cache (binary NULs and non-NUL padding before strings): preserved.
+      fs::path freshApp = root / "com.example.fresh";
+      fs::create_directory(freshApp);
+      writeBytes(freshApp / ProjectKey::kIntlDataCacheHeader, "fresh-header");
+      std::string freshIndex("\0\0hdr\x18", 6);
+      freshIndex += bundleID;
+      freshIndex.push_back('\0');
+      freshIndex += bundlePath;
+      freshIndex.push_back('\0');
+      freshIndex += modeID;
+      freshIndex.push_back('\0');
+      writeBytes(freshApp / ProjectKey::kIntlDataCacheIndex, freshIndex);
+
+      // 4. Incomplete pairs (orphan .le, orphan .le.kbdx) and 0-byte .le.kbdx: removed.
+      fs::path orphanHeaderApp = root / "com.example.orphan.le";
+      fs::create_directory(orphanHeaderApp);
+      writeBytes(orphanHeaderApp / ProjectKey::kIntlDataCacheHeader, "orphan-header");
+
+      fs::path orphanIndexApp = root / "com.example.orphan.kbdx";
+      fs::create_directory(orphanIndexApp);
+      writeBytes(orphanIndexApp / ProjectKey::kIntlDataCacheIndex, freshIndex);
+
+      fs::path emptyIndexApp = root / "com.example.empty";
+      fs::create_directory(emptyIndexApp);
+      writeBytes(emptyIndexApp / ProjectKey::kIntlDataCacheHeader, "empty-header");
+      writeBytes(emptyIndexApp / ProjectKey::kIntlDataCacheIndex, "");
+
+      // 5. Unrelated app dir and depth-2 nested cache: untouched (1-level scan only).
+      fs::path otherApp = root / "com.example.nocache";
+      fs::create_directory(otherApp);
+      writeBytes(otherApp / "other.dat", "data");
+      fs::path nestedDir = otherApp / "nested";
+      fs::create_directory(nestedDir);
+      writeBytes(nestedDir / ProjectKey::kIntlDataCacheHeader, "nested-header");
+      writeBytes(nestedDir / ProjectKey::kIntlDataCacheIndex, "nested-stale");
+
+      // 6. Symlinked subdirectory, symlinked cache files, mixed symlink+regular pairs, and
+      //    non-regular cache entry (directory): never followed or unlinked.
+      std::string extTmpl = (fs::temp_directory_path() / "projectkey-intlcache-ext-XXXXXX").string();
+      char *extCreated = mkdtemp(extTmpl.data());
+      assert(extCreated != nullptr);
+      fs::path extDir(extCreated);
+      writeBytes(extDir / ProjectKey::kIntlDataCacheHeader, "ext-header");
+      writeBytes(extDir / ProjectKey::kIntlDataCacheIndex, "ext-stale");
+      fs::create_directory_symlink(extDir, root / "com.example.symlinkdir");
+
+      fs::path symFileApp = root / "com.example.symlinkfile";
+      fs::create_directory(symFileApp);
+      fs::create_symlink(extDir / ProjectKey::kIntlDataCacheHeader, symFileApp / ProjectKey::kIntlDataCacheHeader);
+      fs::create_symlink(extDir / ProjectKey::kIntlDataCacheIndex, symFileApp / ProjectKey::kIntlDataCacheIndex);
+
+      fs::path mixedHeaderSymApp = root / "com.example.mixed.headersym";
+      fs::create_directory(mixedHeaderSymApp);
+      fs::create_symlink(extDir / ProjectKey::kIntlDataCacheHeader,
+                         mixedHeaderSymApp / ProjectKey::kIntlDataCacheHeader);
+      writeBytes(mixedHeaderSymApp / ProjectKey::kIntlDataCacheIndex, std::string("hdr\0other.ime\0", 14));
+
+      fs::path mixedIndexSymApp = root / "com.example.mixed.indexsym";
+      fs::create_directory(mixedIndexSymApp);
+      writeBytes(mixedIndexSymApp / ProjectKey::kIntlDataCacheHeader, "mixed-header");
+      fs::create_symlink(extDir / ProjectKey::kIntlDataCacheIndex,
+                         mixedIndexSymApp / ProjectKey::kIntlDataCacheIndex);
+
+      fs::path dirEntryApp = root / "com.example.direntry";
+      fs::create_directory(dirEntryApp);
+      writeBytes(dirEntryApp / ProjectKey::kIntlDataCacheHeader, "dir-entry-header");
+      fs::create_directory(dirEntryApp / ProjectKey::kIntlDataCacheIndex);
+
+      // 7. Oversized .le.kbdx (> kMaxIntlDataCacheIndexBytes): skipped rather than deleted.
+      fs::path oversizedApp = root / "com.example.oversized";
+      fs::create_directory(oversizedApp);
+      writeBytes(oversizedApp / ProjectKey::kIntlDataCacheHeader, "oversized-header");
+      fs::path oversizedIndex = oversizedApp / ProjectKey::kIntlDataCacheIndex;
+      writeBytes(oversizedIndex, "x");
+      assert(truncate(oversizedIndex.c_str(), static_cast<off_t>(ProjectKey::kMaxIntlDataCacheIndexBytes + 1)) == 0);
+
+      // 8. Unreadable .le.kbdx: skipped rather than deleted blindly (when not running as root).
+      fs::path unreadableApp = root / "com.example.unreadable";
+      if (geteuid() != 0) {
+        fs::create_directory(unreadableApp);
+        writeBytes(unreadableApp / ProjectKey::kIntlDataCacheHeader, "unreadable-header");
+        writeBytes(unreadableApp / ProjectKey::kIntlDataCacheIndex, "unreadable-index");
+        assert(chmod((unreadableApp / ProjectKey::kIntlDataCacheIndex).c_str(), 0) == 0);
+      }
+
+      // Guard checks: empty root, non-existent root, empty markers, all-empty markers.
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCachesIn({}, markers) == 0);
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCachesIn(root / "does-not-exist", markers) == 0);
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCachesIn(root, {}) == 0);
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCachesIn(root, {"", ""}) == 0);
+
+      size_t count = ProjectKey::InvalidateStaleSandboxedIntlCachesIn(root, markers);
+      assert(count == 7);  // Four stale pairs, two orphans, and one empty index.
+
+      assert(fs::exists(root / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(root / ProjectKey::kIntlDataCacheIndex));
+      assert(!fs::exists(staleApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(staleApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(staleApp / "com.apple.scriptmanager2.le.cache"));
+      assert(!fs::exists(prefixApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(prefixApp / ProjectKey::kIntlDataCacheIndex));
+      assert(!fs::exists(stagingApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(stagingApp / ProjectKey::kIntlDataCacheIndex));
+      assert(!fs::exists(relocatedApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(relocatedApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(freshApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(freshApp / ProjectKey::kIntlDataCacheIndex));
+      assert(!fs::exists(orphanHeaderApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(orphanIndexApp / ProjectKey::kIntlDataCacheIndex));
+      assert(!fs::exists(emptyIndexApp / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(emptyIndexApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(otherApp / "other.dat"));
+      assert(fs::exists(nestedDir / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(nestedDir / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(extDir / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(extDir / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::is_symlink(symFileApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::is_symlink(symFileApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::is_symlink(mixedHeaderSymApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(mixedHeaderSymApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(mixedIndexSymApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::is_symlink(mixedIndexSymApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(dirEntryApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::is_directory(dirEntryApp / ProjectKey::kIntlDataCacheIndex));
+      assert(fs::exists(oversizedApp / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(oversizedIndex));
+      if (geteuid() != 0) {
+        assert(fs::exists(unreadableApp / ProjectKey::kIntlDataCacheHeader));
+        assert(fs::exists(unreadableApp / ProjectKey::kIntlDataCacheIndex));
+      }
+
+      // Second pass is a no-op once stale caches are cleared.
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCachesIn(root, markers) == 0);
+
+      // Detailed invalidation reports whether KeyboardSettings.appex was stale (Issue #96),
+      // and single-app invalidation targets only the named directory safely.
+      fs::path keyboardSettingsDir = root / ProjectKey::kKeyboardSettingsBundleID;
+      fs::create_directory(keyboardSettingsDir);
+      writeBytes(keyboardSettingsDir / ProjectKey::kIntlDataCacheHeader, "ks-stale-header");
+      writeBytes(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex, std::string("hdr\0other\0", 10));
+      auto detailedStale = ProjectKey::InvalidateStaleSandboxedIntlCachesDetailedIn(root, markers);
+      assert(detailedStale.invalidated == 1);
+      assert(detailedStale.keyboardSettingsInvalidated);
+      assert(!fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex));
+
+      // Up-to-date KeyboardSettings cache must not trigger keyboardSettingsInvalidated.
+      assert(!ProjectKey::IsSandboxedIntlCacheUpToDateForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      assert(!ProjectKey::HasStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      std::string keyboardSettingsFreshIndex;
+      for (const std::string &marker : markers) {
+        keyboardSettingsFreshIndex += marker;
+        keyboardSettingsFreshIndex.push_back('\0');
+      }
+      writeBytes(keyboardSettingsDir / ProjectKey::kIntlDataCacheHeader, "ks-fresh-header");
+      writeBytes(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex, keyboardSettingsFreshIndex);
+      assert(ProjectKey::IsSandboxedIntlCacheUpToDateForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      assert(!ProjectKey::HasStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      auto detailedFresh = ProjectKey::InvalidateStaleSandboxedIntlCachesDetailedIn(root, markers);
+      assert(detailedFresh.invalidated == 0);
+      assert(!detailedFresh.keyboardSettingsInvalidated);
+      assert(fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheHeader));
+      assert(fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex));
+
+      // Single-app helpers reject path traversal and remove only stale caches.
+      assert(!ProjectKey::IsSandboxedIntlCacheUpToDateForAppIn(root, "../escape", markers));
+      assert(!ProjectKey::HasStaleSandboxedIntlCacheForAppIn(root, "../escape", markers));
+      assert(!ProjectKey::InvalidateStaleSandboxedIntlCacheForAppIn(root, "../escape", markers));
+      assert(!ProjectKey::InvalidateStaleSandboxedIntlCacheForAppIn(root, ".", markers));
+      assert(!ProjectKey::InvalidateStaleSandboxedIntlCacheForAppIn(root, "..", markers));
+      assert(!ProjectKey::InvalidateStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      writeBytes(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex, std::string("stale\0", 6));
+      assert(ProjectKey::HasStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      assert(ProjectKey::InvalidateStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      assert(!ProjectKey::HasStaleSandboxedIntlCacheForAppIn(
+          root, ProjectKey::kKeyboardSettingsBundleID, markers));
+      assert(!fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheHeader));
+      assert(!fs::exists(keyboardSettingsDir / ProjectKey::kIntlDataCacheIndex));
+
+      if (geteuid() != 0) chmod((unreadableApp / ProjectKey::kIntlDataCacheIndex).c_str(), 0600);
+      std::error_code ec;
+      fs::remove_all(root, ec);
+      fs::remove_all(extDir, ec);
+    }
+    // UI-order pasteboard detection, invalidation, and repair (Issue #120): tested against an
+    // isolated private pasteboard name so the live AppleInputSourcesInUIOrderPasteboard is never
+    // touched.
+    {
+      NSString *bundleID = @"org.projectkey.inputmethod.ProjectKey";
+      NSDictionary *abcEntry = @{
+        @"InputSourceKind" : @"Keyboard Layout",
+        @"KeyboardLayout ID" : @252,
+        @"KeyboardLayout Name" : @"ABC",
+      };
+      NSDictionary *pkEntry = @{
+        @"Bundle ID" : bundleID,
+        @"Input Mode" : @"org.projectkey.inputmethod.ProjectKey.Bopomofo",
+        @"InputSourceKind" : @"Input Mode",
+      };
+      assert(ProjectKey::UIOrderPasteboardArrayContainsBundleID(@[ abcEntry, pkEntry ], bundleID));
+      assert(!ProjectKey::UIOrderPasteboardArrayContainsBundleID(@[ abcEntry ], bundleID));
+      assert(!ProjectKey::UIOrderPasteboardArrayContainsBundleID(@[], bundleID));
+      assert(!ProjectKey::UIOrderPasteboardArrayContainsBundleID(nil, bundleID));
+      assert(!ProjectKey::UIOrderPasteboardArrayContainsBundleID(@[ pkEntry ], @""));
+
+      NSString *testPBNameStr =
+          [NSString stringWithFormat:@"org.projectkey.test.UIOrderPasteboard.%d", (int)getpid()];
+      CFStringRef testPBName = (__bridge CFStringRef)testPBNameStr;
+      PasteboardRef testPB = nullptr;
+      assert(PasteboardCreate(testPBName, &testPB) == noErr && testPB != nullptr);
+      PasteboardItemID testItemID = reinterpret_cast<PasteboardItemID>(static_cast<uintptr_t>(0x4b62644d));
+
+      auto writePlist = [&](id plistObj) {
+        assert(PasteboardClear(testPB) == noErr);
+        NSError *plistErr = nil;
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:plistObj
+                                                                  format:NSPropertyListBinaryFormat_v1_0
+                                                                 options:0
+                                                                   error:&plistErr];
+        assert(data != nil && plistErr == nil);
+        assert(PasteboardPutItemFlavor(testPB, testItemID, ProjectKey::UIOrderPasteboardFlavor(),
+                                       (__bridge CFDataRef)data, kPasteboardFlavorNoFlags) == noErr);
+      };
+
+      // 1. Fresh install (not enabled): never clears pasteboard or posts notifications.
+      writePlist(@[ abcEntry ]);
+      int notifyCount = 0;
+      auto recordNotify = [&]() { ++notifyCount; };
+      assert(!ProjectKey::RepairUIOrderPasteboardIn(testPBName, bundleID, false, recordNotify));
+      assert(notifyCount == 0);
+      bool hasValidArray = false;
+      assert(!ProjectKey::UIOrderPasteboardContainsBundleID(testPBName, bundleID, &hasValidArray));
+      assert(hasValidArray);
+
+      // 2. Poisoned pasteboard (enabled, only ABC): clears pasteboard and notifies.
+      assert(ProjectKey::RepairUIOrderPasteboardIn(testPBName, bundleID, true, recordNotify));
+      assert(notifyCount == 1);
+      hasValidArray = true;
+      assert(!ProjectKey::UIOrderPasteboardContainsBundleID(testPBName, bundleID, &hasValidArray));
+      assert(!hasValidArray);
+      PasteboardSynchronize(testPB);
+      ItemCount count = 0;
+      assert(PasteboardGetItemCount(testPB, &count) == noErr && count == 0);
+
+      // 3. Empty pasteboard + enabled: no pasteboard clear needed, still notifies stale agents.
+      assert(!ProjectKey::RepairUIOrderPasteboardIn(testPBName, bundleID, true, recordNotify));
+      assert(notifyCount == 2);
+
+      // 4. Non-array sentinel (0) + enabled: no pasteboard clear needed, still notifies stale agents.
+      writePlist(@0);
+      assert(!ProjectKey::RepairUIOrderPasteboardIn(testPBName, bundleID, true, recordNotify));
+      assert(notifyCount == 3);
+
+      // 5. Healthy pasteboard (ABC + Project Key) + enabled: keeps pasteboard intact, still notifies
+      //    so any agent with a stale in-process UI-order cache reloads.
+      writePlist(@[ abcEntry, pkEntry ]);
+      assert(!ProjectKey::RepairUIOrderPasteboardIn(testPBName, bundleID, true, recordNotify));
+      assert(notifyCount == 4);
+      hasValidArray = false;
+      assert(ProjectKey::UIOrderPasteboardContainsBundleID(testPBName, bundleID, &hasValidArray));
+      assert(hasValidArray);
+
+      PasteboardClear(testPB);
+      CFRelease(testPB);
+    }
+
+    // Issue #119: SettingsApp main menu includes standard Edit shortcuts, and the custom-phrase
+    // plain-text editor handles Command edit shortcuts when no Edit menu is installed.
+    {
+      NSMenu *savedMainMenu = NSApp.mainMenu;
+
+      // 1. SettingsApp main menu structure, key equivalents, and localization refresh.
+      NSMenu *settingsMenu = PKCreateSettingsMainMenu();
+      assert(settingsMenu.numberOfItems == 2);
+
+      NSMenuItem *appItem = [settingsMenu itemAtIndex:0];
+      assert(appItem.hasSubmenu);
+      NSMenu *appSubmenu = appItem.submenu;
+      assert(appSubmenu.numberOfItems == 2);
+      assert([appSubmenu itemAtIndex:0].action == @selector(performClose:));
+      assert([[appSubmenu itemAtIndex:0].keyEquivalent isEqualToString:@"w"]);
+      assert([appSubmenu itemAtIndex:1].action == @selector(terminate:));
+      assert([[appSubmenu itemAtIndex:1].keyEquivalent isEqualToString:@"q"]);
+
+      NSMenuItem *editItem = [settingsMenu itemAtIndex:1];
+      assert(editItem.hasSubmenu);
+      NSMenu *editSubmenu = editItem.submenu;
+      auto findEditItem = ^NSMenuItem *(SEL action) {
+        for (NSMenuItem *item in editSubmenu.itemArray) {
+          if (item.action == action) return item;
+        }
+        return nil;
+      };
+      NSMenuItem *undoItem = findEditItem(@selector(undo:));
+      NSMenuItem *redoItem = findEditItem(@selector(redo:));
+      NSMenuItem *cutItem = findEditItem(@selector(cut:));
+      NSMenuItem *copyItem = findEditItem(@selector(copy:));
+      NSMenuItem *pasteItem = findEditItem(@selector(paste:));
+      NSMenuItem *selectAllItem = findEditItem(@selector(selectAll:));
+      assert(undoItem && [undoItem.keyEquivalent isEqualToString:@"z"] &&
+             undoItem.keyEquivalentModifierMask == NSEventModifierFlagCommand && undoItem.target == nil);
+      assert(redoItem && [redoItem.keyEquivalent isEqualToString:@"z"] &&
+             redoItem.keyEquivalentModifierMask == (NSEventModifierFlagCommand | NSEventModifierFlagShift) &&
+             redoItem.target == nil);
+      assert(cutItem && [cutItem.keyEquivalent isEqualToString:@"x"] &&
+             cutItem.keyEquivalentModifierMask == NSEventModifierFlagCommand && cutItem.target == nil);
+      assert(copyItem && [copyItem.keyEquivalent isEqualToString:@"c"] &&
+             copyItem.keyEquivalentModifierMask == NSEventModifierFlagCommand && copyItem.target == nil);
+      assert(pasteItem && [pasteItem.keyEquivalent isEqualToString:@"v"] &&
+             pasteItem.keyEquivalentModifierMask == NSEventModifierFlagCommand && pasteItem.target == nil);
+      assert(selectAllItem && [selectAllItem.keyEquivalent isEqualToString:@"a"] &&
+             selectAllItem.keyEquivalentModifierMask == NSEventModifierFlagCommand && selectAllItem.target == nil);
+
+      PKUpdateSettingsMainMenuTitles(settingsMenu, ^(NSString *key) {
+        return [@"L:" stringByAppendingString:key];
+      });
+      assert([editItem.title isEqualToString:@"L:編輯"]);
+      assert([editSubmenu.title isEqualToString:@"L:編輯"]);
+      assert([[appSubmenu itemAtIndex:0].title isEqualToString:@"L:關閉視窗"]);
+      assert([[appSubmenu itemAtIndex:1].title isEqualToString:@"L:結束 Project Key 設定"]);
+      assert([undoItem.title isEqualToString:@"L:還原"]);
+      assert([redoItem.title isEqualToString:@"L:重做"]);
+      assert([cutItem.title isEqualToString:@"L:剪下"]);
+      assert([copyItem.title isEqualToString:@"L:拷貝"]);
+      assert([pasteItem.title isEqualToString:@"L:貼上"]);
+      assert([selectAllItem.title isEqualToString:@"L:全選"]);
+
+      // 2. PKCreatePlainTextEditor configuration and real selectAll / undo / redo fallback.
+      NSApp.mainMenu = nil;
+      NSWindow *editorWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 240)
+                                                           styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
+      NSTextView *editor = PKCreatePlainTextEditor(NSMakeRect(0, 0, 400, 240));
+      assert(!editor.richText);
+      assert(editor.allowsUndo);
+      assert(!editor.automaticQuoteSubstitutionEnabled);
+      assert(!editor.automaticDashSubstitutionEnabled);
+      editorWindow.contentView = editor;
+      assert([editorWindow makeFirstResponder:editor]);
+
+      [editor insertText:@"簽入 ㄑㄧㄢ-ㄖㄨˋ" replacementRange:NSMakeRange(0, 0)];
+      assert([editor.string isEqualToString:@"簽入 ㄑㄧㄢ-ㄖㄨˋ"]);
+      assert([editor performKeyEquivalent:Key(@"a", kVK_ANSI_A, NSEventModifierFlagCommand)]);
+      assert(NSEqualRanges(editor.selectedRange, NSMakeRange(0, editor.string.length)));
+
+      // Caps Lock active must not break Command edit shortcuts.
+      [editor setSelectedRange:NSMakeRange(0, 0)];
+      assert([editor performKeyEquivalent:Key(@"a", kVK_ANSI_A,
+                                              NSEventModifierFlagCommand | NSEventModifierFlagCapsLock)]);
+      assert(NSEqualRanges(editor.selectedRange, NSMakeRange(0, editor.string.length)));
+
+      // Undo and Redo (with both uppercase and lowercase shift+cmd+z characters).
+      assert([editor performKeyEquivalent:Key(@"z", kVK_ANSI_Z, NSEventModifierFlagCommand)]);
+      assert(editor.string.length == 0);
+      assert([editor performKeyEquivalent:Key(@"Z", kVK_ANSI_Z,
+                                              NSEventModifierFlagCommand | NSEventModifierFlagShift)]);
+      assert([editor.string isEqualToString:@"簽入 ㄑㄧㄢ-ㄖㄨˋ"]);
+
+      // Unrelated modifier combinations and unfocused editors are ignored.
+      assert(![editor performKeyEquivalent:Key(@"v", kVK_ANSI_V,
+                                               NSEventModifierFlagCommand | NSEventModifierFlagOption)]);
+      assert([editorWindow makeFirstResponder:editorWindow]);
+      assert(![editor performKeyEquivalent:Key(@"a", kVK_ANSI_A, NSEventModifierFlagCommand)]);
+
+      // 3. SpyPlainTextView verifies cut/copy/paste/selectAll dispatch without modifying
+      // the user's real pasteboard, and verifies yielding when NSApp.mainMenu provides them.
+      SpyPlainTextView *spy = [[SpyPlainTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 240)];
+      editorWindow.contentView = spy;
+      assert([editorWindow makeFirstResponder:spy]);
+
+      NSApp.mainMenu = nil;
+      assert([spy performKeyEquivalent:Key(@"x", kVK_ANSI_X, NSEventModifierFlagCommand)]);
+      assert([spy performKeyEquivalent:Key(@"c", kVK_ANSI_C, NSEventModifierFlagCommand)]);
+      assert([spy performKeyEquivalent:Key(@"v", kVK_ANSI_V, NSEventModifierFlagCommand)]);
+      assert([spy performKeyEquivalent:Key(@"v", kVK_ANSI_V,
+                                           NSEventModifierFlagCommand | NSEventModifierFlagCapsLock)]);
+      assert([spy performKeyEquivalent:Key(@"a", kVK_ANSI_A, NSEventModifierFlagCommand)]);
+      // Non-Latin / Dvorak-QWERTY ⌘ layouts: Command maps `characters` to Latin while
+      // `charactersIgnoringModifiers` retains the unmodified layout glyph.
+      NSEvent *zhuyinCmdV = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSZeroPoint
+                                        modifierFlags:NSEventModifierFlagCommand
+                                            timestamp:0
+                                         windowNumber:0
+                                              context:nil
+                                           characters:@"v"
+                          charactersIgnoringModifiers:@"ㄒ"
+                                            isARepeat:NO
+                                              keyCode:kVK_ANSI_V];
+      assert([spy performKeyEquivalent:zhuyinCmdV]);
+      NSEvent *dvorakNonCmdV = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSZeroPoint
+                                           modifierFlags:NSEventModifierFlagCommand
+                                               timestamp:0
+                                            windowNumber:0
+                                                 context:nil
+                                              characters:@"k"
+                             charactersIgnoringModifiers:@"v"
+                                               isARepeat:NO
+                                                 keyCode:kVK_ANSI_V];
+      assert(![spy performKeyEquivalent:dvorakNonCmdV]);
+      NSArray<NSString *> *expectedActions = @[ @"cut:", @"copy:", @"paste:", @"paste:", @"selectAll:", @"paste:" ];
+      assert([spy.invokedActions isEqualToArray:expectedActions]);
+
+      // When SettingsApp's main menu is installed, PKPlainTextView yields to the Edit menu.
+      [spy.invokedActions removeAllObjects];
+      NSApp.mainMenu = settingsMenu;
+      assert(![spy performKeyEquivalent:Key(@"x", kVK_ANSI_X, NSEventModifierFlagCommand)]);
+      assert(![spy performKeyEquivalent:Key(@"c", kVK_ANSI_C, NSEventModifierFlagCommand)]);
+      assert(![spy performKeyEquivalent:Key(@"v", kVK_ANSI_V, NSEventModifierFlagCommand)]);
+      assert(![spy performKeyEquivalent:Key(@"a", kVK_ANSI_A, NSEventModifierFlagCommand)]);
+      assert(![spy performKeyEquivalent:Key(@"z", kVK_ANSI_Z, NSEventModifierFlagCommand)]);
+      assert(![spy performKeyEquivalent:Key(@"Z", kVK_ANSI_Z,
+                                            NSEventModifierFlagCommand | NSEventModifierFlagShift)]);
+      assert(spy.invokedActions.count == 0);
+
+      // When a partial main menu lacks Edit actions, PKPlainTextView still handles them.
+      NSMenu *partialMenu = [[NSMenu alloc] init];
+      NSMenuItem *onlyAppItem = [[NSMenuItem alloc] init];
+      NSMenu *onlyAppSubmenu = [[NSMenu alloc] init];
+      [onlyAppSubmenu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+      onlyAppItem.submenu = onlyAppSubmenu;
+      [partialMenu addItem:onlyAppItem];
+      NSApp.mainMenu = partialMenu;
+      assert([spy performKeyEquivalent:Key(@"v", kVK_ANSI_V, NSEventModifierFlagCommand)]);
+      assert([spy.invokedActions isEqualToArray:@[ @"paste:" ]]);
+
+      NSApp.mainMenu = savedMainMenu;
+    }
+
+    // Issue #122: committing on Return (原樣送出) must not send a redundant setMarkedText:
+    // before insertText:, and both calls must use NSTextInputClient's {NSNotFound, 0}
+    // no-replacement range.
+    {
+      NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+      NSArray<NSString *> *savedKeys = @[ PKReturnActionKey, PKProofPreviewKey, PKTypingCandidatesKey,
+                                          PKInputWindowKey, PKAbbreviatedKey, PKCjkSpacingKey,
+                                          PKKeyboardLayoutKey, PKMixedInputKey, PKOmitTonesKey, PKBoBanKey ];
+      NSMutableDictionary<NSString *, id> *saved = [NSMutableDictionary dictionary];
+      for (NSString *key in savedKeys) {
+        id value = [defaults objectForKey:key];
+        if (value) saved[key] = value;
+      }
+      [defaults setInteger:0 forKey:PKReturnActionKey];
+      [defaults setInteger:2 forKey:PKProofPreviewKey];
+      [defaults setBool:NO forKey:PKTypingCandidatesKey];
+      [defaults setBool:NO forKey:PKInputWindowKey];
+      [defaults setBool:NO forKey:PKAbbreviatedKey];
+      [defaults setBool:NO forKey:PKCjkSpacingKey];
+      [defaults setInteger:0 forKey:PKKeyboardLayoutKey];
+      [defaults setBool:NO forKey:PKMixedInputKey];
+      [defaults setBool:NO forKey:PKOmitTonesKey];
+      [defaults setBool:NO forKey:PKBoBanKey];
+
+      FakeClient *outlook = [[FakeClient alloc] init];
+      outlook.bundle = @"com.microsoft.Outlook";
+      PKInputController *outlookController = [[PKInputController alloc] init];
+      Type(outlookController, outlook, @"ji3rup wu0 ");
+      assert([outlook.marked isEqualToString:@"我今天"]);
+      NSUInteger markedBeforeReturn = outlook.setMarkedCount;
+      assert([outlookController handleEvent:Key(@"\r", kVK_Return) client:outlook]);
+      assert([outlook.committed isEqualToString:@"我今天"] && outlook.marked.length == 0);
+      assert(outlook.setMarkedCount == markedBeforeReturn);
+      assert(outlook.lastInsertReplacementRange.location == NSNotFound &&
+             outlook.lastInsertReplacementRange.length == 0);
+      assert(outlook.lastSetMarkedReplacementRange.location == NSNotFound &&
+             outlook.lastSetMarkedReplacementRange.length == 0);
+
+      for (NSString *key in savedKeys) {
+        if (saved[key]) [defaults setObject:saved[key] forKey:key];
+        else [defaults removeObjectForKey:key];
+      }
+    }
+
     std::printf("IMKControllerTest passed\n");
   }
   return 0;

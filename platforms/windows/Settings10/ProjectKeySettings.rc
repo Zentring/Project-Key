@@ -1,0 +1,2 @@
+// The icon build.ps1 draws, for the windows and the Start menu shortcut.
+1 ICON "ProjectKey.ico"

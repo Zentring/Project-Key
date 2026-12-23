@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "Controller.h"
+#include "common/Client.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -20,7 +20,11 @@ Fonts::Fonts() {
   page_ = makeFormat(kMonoFont, kPageSize, DWRITE_FONT_WEIGHT_MEDIUM);
   key_ = makeFormat(kKeyFont, kKeySize, DWRITE_FONT_WEIGHT_MEDIUM);
   badge_ = makeFormat(kTextFont, kBadgeSize, DWRITE_FONT_WEIGHT_MEDIUM);
-  if (ok()) columnWidth_ = cellWidth(L"國國");
+  if (ok()) {
+    cellPadding_ = kCellSide + widthOf(L"6", label()) + kLabelGap + kCellSide;
+    emWidth_ = widthOf(L"國", candidate());
+    columnWidth_ = cellWidth(L"國國");
+  }
 }
 
 ComPtr<IDWriteTextFormat> Fonts::makeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight) const {
@@ -52,12 +56,22 @@ float Fonts::widthOf(const std::wstring& text, IDWriteTextFormat* format) const 
 }
 
 float Fonts::cellWidth(const std::wstring& candidate) const {
-  return kCellSide + widthOf(L"6", label()) + kLabelGap + widthOf(candidate, this->candidate()) + kCellSide;
+  return cellPadding_ + widthOf(candidate, this->candidate());
 }
 
 int Fonts::span(const std::wstring& candidate) const {
   int span = static_cast<int>(std::ceil((cellWidth(candidate) + kCellGap) / (columnWidth_ + kCellGap)));
   return std::max(1, std::min(kMaxGridColumns, span));
+}
+
+int Fonts::span(std::string_view utf8Candidate) const {
+  if (int units = EstimatedFullWidthUnits(utf8Candidate); units > 0) {
+    return EstimatedColumns(units, cellPadding_, emWidth_, columnWidth_, kMaxGridColumns);
+  }
+  int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8Candidate.data(), static_cast<int>(utf8Candidate.size()), nullptr, 0);
+  std::wstring wide(wideLen > 0 ? wideLen : 0, L'\0');
+  if (wideLen > 0) MultiByteToWideChar(CP_UTF8, 0, utf8Candidate.data(), static_cast<int>(utf8Candidate.size()), wide.data(), wideLen);
+  return span(wide);
 }
 
 }  // namespace ProjectKey::Layout

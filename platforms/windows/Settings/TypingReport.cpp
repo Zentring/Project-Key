@@ -3,9 +3,10 @@
 #include <windows.h>
 #include <objbase.h>
 #include <cstring>
-#include "TypingStats.h"
+#include "common/TypingStats.h"
 
 extern "C" __declspec(dllexport) char* TypingReport(const wchar_t* path, int shape, int legends) noexcept {
+  ProjectKey::LearningFile::lastFailure = nullptr;
   try {
     ProjectKey::TypingStats stats(ProjectKey::Utf8(std::filesystem::path(path)));
     if (!stats.saved()) return nullptr;

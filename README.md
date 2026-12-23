@@ -1,198 +1,236 @@
 <p align="center">
+  <strong>Project Key Kaname Project（PKKP）</strong><br>
+  Project Key 的新架構研究計畫：目標對於降低按鍵延遲與記憶體用量，提升選字正確率。將於不久的將來推出！！
+</p>
+
+<p align="center">
   <img alt="Project Key：整句「我們把舊的程式重構成模組」，可能選錯的「程式」以底線標出，下方為候選列" src=".github/assets/hero.png" width="780">
 </p>
 
 <p align="center">
-  <strong>整句輸入、依上下文選字的注音與拼音輸入法。</strong><br>
-  整句輸入後一併選字，並標示可能選錯之處。
-  macOS、Windows、Linux（Fcitx5）與 iOS 共用同一套組字引擎。
+  <strong>Project Key 支援注音、拼音、雙拼與日文輸入。</strong><br>
+  依整句上下文選字，並在預覽中標示可能需要修正的字詞。
 </p>
 
 <p align="center">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/MACOS-13%2B-000000?style=for-the-badge&logo=apple&logoColor=white">
-  <img alt="Windows 11" src="https://img.shields.io/badge/WINDOWS-11-0078D4?style=for-the-badge">
-  <img alt="Linux Fcitx5" src="https://img.shields.io/badge/LINUX-FCITX5-FCC624?style=for-the-badge&logo=linux&logoColor=black">
-  <img alt="iOS 17+" src="https://img.shields.io/badge/IOS-17%2B-000000?style=for-the-badge&logo=apple&logoColor=white">
-  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <a href="https://github.com/KoukeNeko/Project-Key/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/KoukeNeko/Project-Key?style=for-the-badge&label=RELEASE&color=2196F3"></a>
-  <a href="https://github.com/KoukeNeko/Project-Key/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/KoukeNeko/Project-Key/total?style=for-the-badge&label=DOWNLOADS&color=4CAF50"></a>
+  <a href="https://github.com/KoukeNeko/Project-Key/releases"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fkoukeneko.github.io%2FProject-Key%2Fdownloads.json&style=for-the-badge"></a>
   <a href="https://github.com/KoukeNeko/Project-Key/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/KoukeNeko/Project-Key/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
+  <a href="https://buymeacoffee.com/doeshing"><img alt="贊助 Project Key（Buy Me a Coffee）" src="https://img.shields.io/badge/贊助_Project_Key-FFDD00?style=for-the-badge&amp;logo=buymeacoffee&amp;logoColor=black"></a>
 </p>
 
 <p align="center">
-  <a href="#安裝"><strong>安裝</strong></a>
-  · <a href="#主要功能">主要功能</a>
-  · <a href="#選字正確率">選字正確率</a>
-  · <a href="#常用按鍵">常用按鍵</a>
-  · <a href="#更新與移除">更新與移除</a>
-  · <a href="#從原始碼建置">從原始碼建置</a>
-  · <a href="https://github.com/KoukeNeko/Project-Key/wiki"><strong>Wiki 文件</strong></a>
+  <a href="#安裝">安裝</a> · <a href="#主要功能">主要功能</a> · <a href="#常用按鍵">常用按鍵</a> · <a href="#選字正確率">選字正確率</a> · <a href="#更新與移除">更新與移除</a> · <a href="PRIVACY.md">隱私權政策</a> · <a href="https://koukeneko.github.io/Project-Key/wiki/">Wiki</a>
 </p>
 
 ## 安裝
 
-**macOS 13 以上，Apple 晶片**
+| 平台 | 安裝方式 |
+| --- | --- |
+| macOS 13 以上（Apple 晶片） | 下載 [`.pkg` 安裝程式][release]，或執行 `brew install --cask koukeneko/tap/project-key` |
+| Windows 10 1809 以上（x64／ARM64） | 下載[對應架構的 `setup.exe`][release]，或使用 [Scoop](#windows-scoop) 安裝 |
+| Linux（Fcitx5） | Debian、Ubuntu、Fedora、openSUSE、Arch、Gentoo 及其衍生版可使用下方指令 |
 
-```sh
-brew install --cask koukeneko/tap/project-key
-```
+**iOS 版仍在開發中，尚無可用版本。**
 
-**Windows 11，x64 或 ARM64**
+### Windows (Scoop)
 
-```sh
+已安裝 Scoop 的使用者可在 PowerShell 執行下列指令。若已加入 `koukeneko` 套件來源，只需執行第二行。
+
+```powershell
 scoop bucket add koukeneko https://github.com/KoukeNeko/scoop-bucket
 scoop install koukeneko/project-key
 ```
 
-**Linux（Fcitx5）：Debian、Ubuntu、Fedora、Arch 及其衍生版**
+### Linux（Fcitx5）
 
 ```sh
 curl -fsSL https://github.com/KoukeNeko/Project-Key/releases/latest/download/install.sh | sh
 ```
 
-以一般使用者執行，不加 `sudo`；需要管理員權限時，以 `sudo`（終端機）或 `pkexec`（無終端機）要求密碼。GNOME 須重新登入後生效。
-
-| 發行版 | 安裝方式 | 已測試的桌面 |
-|---|---|---|
-| Ubuntu 24.04、Kubuntu 24.04 | 套件庫 | GNOME、KDE Plasma（X11 與 Wayland） |
-| Ubuntu 22.04、Kubuntu 22.04 | 套件庫* | GNOME 42、KDE Plasma 5.24（X11 與 Wayland） |
-| Debian 13 | 套件庫 | GNOME（Wayland） |
-| Pop!_OS 24.04 | 套件庫 | COSMIC |
-| Fedora 43 | 套件庫 | — |
-| Arch 及其衍生版、其他 Debian／Ubuntu／Fedora 版本 | 自原始碼建置（數分鐘） | — |
-
-\* 0.12.2 起；更早的版本須自原始碼建置。sway、Hyprland、niri 等其他 Wayland 合成器與 X11 視窗管理員亦可使用，尚未逐一測試。
-
-**iOS 17 以上：** 從原始碼建置，見 [platforms/ios](platforms/ios/README.md)。
-
-安裝後開啟歡迎視窗，按「加入」即可加入系統輸入法並自動下載最新的選字模型（Linux 安裝指令已自動加入）。
-
 <details>
-<summary><strong>其他安裝方式</strong></summary>
+<summary><strong>Linux 發行版支援與安裝方式</strong></summary>
 
-- **[最新發行版](https://github.com/KoukeNeko/Project-Key/releases/latest)的檔案：** macOS 的 `.pkg` 或 zip、Windows 的 zip（解壓後執行 `install.ps1`）、Arch 的 `.pkg.tar.zst`
-- **Linux 的手動 apt／dnf 套件庫與 Homebrew：** 見 [Linux 桌面整合與進階安裝](https://github.com/KoukeNeko/Project-Key/wiki/Linux-Desktop-Guide)
-- **從原始碼建置：** 見[從原始碼建置](#從原始碼建置)與各平台 README
+安裝指令會依發行版選擇安裝方式。從原始碼建置通常需要數分鐘。
+
+| 發行版 | 安裝方式 |
+| --- | --- |
+| Ubuntu、Kubuntu 22.04 與 24.04、Debian 13、Pop!_OS 24.04、Fedora 43 | 透過套件庫安裝 |
+| Gentoo（amd64、arm64） | 透過 [Portage](docs/installation.md#gentooportage) 從原始碼建置 |
+| Arch Linux 及其衍生版 | 從原始碼建置，亦可自行下載 [`.pkg.tar.zst` 套件][release] |
+| openSUSE Leap 16.0 | 從原始碼建置，亦可自行下載 [`.rpm` 套件][release]（連同 `fcitx5-projectkey-data`） |
+| 其他 Debian、Ubuntu、Fedora 版本 | 從原始碼建置 |
+
+[已測試的桌面環境](docs/installation.md#linuxfcitx5) · [手動設定套件庫與桌面整合](https://koukeneko.github.io/Project-Key/wiki/linux-desktop-guide.html)
 
 </details>
 
+### 初次設定
+
+- **macOS**　安裝後，在歡迎視窗按「加入」，將 Project Key 加入系統輸入法。選字模型已內建。
+- **Windows**　安裝程式會自動加入輸入法。
+- **Linux**　請以一般使用者執行上方指令，安裝時會自動加入輸入法。GNOME 使用者須重新登入後才會生效。
+
 ## 主要功能
 
-- **整句組字與上下文選字**：依前文詞語、字元三元組與字元級 GPT-2 整句模型排序，於整句預覽標出可疑字並以 `Tab` 跳轉。
-- **多種輸入方式與鍵盤配置**：支援 5 種注音排列（大千、倚天、許氏、倚天 26 鍵、IBM）與 19 種拼音／雙拼方案；各鍵依系統鍵帽判讀，相容 QWERTZ、AZERTY 等非美式鍵盤。
-- **彈性輸入輔助**：省略聲調、注音順序容錯、簡拼、近似音、聯想詞、中英互轉（含正式大小寫如 `ChatGPT`、`iPhone`）、數字鍵盤直接輸入數字／選字，以及日期時間巨集。
-- **符號、表情、全形與簡體中文**：內建符號表（`` ` ``）、分類表情符號（`~`）、`Shift+Space` 全半形切換、各 App 獨立狀態記憶，以及可另選專用鍵盤排列的繁簡切換。
-- **日文輸入（Beta）**：以羅馬字、注音或 JIS かな鍵入假名，依日文詞庫與詞組模型變換成漢字；選字會學習，也可加入日文自訂詞。`F6`–`F10` 將整段轉為平假名、片假名、半形片假名、全形英數或半形英數。
-- **自訂詞、個人化學習與隱私保護**：支援自訂詞（`+` 或 `Shift+←/→`）、排除詞（按兩次 `Delete`）、即時還原（`Backspace`）、永久選字記憶（`Alt+Backspace` 忘記單筆），並於密碼管理器與安全輸入下自動暫停學習。
-- **日文假名輸入（Beta）**：開啟「日文輸入」後，`Shift` 與 `Caps Lock` 也可切換到「日」，以羅馬字或注音輸入假名，再以日文詞彙轉換為漢字。
-- **打字統計（預設關閉）**：開啟後，可在設定查看鍵盤熱力圖、各鍵累計、依主鍵區實體位置估算的左右手與手指負荷，以及最近 7 個使用日的擊鍵數、送出字數和退格率。鍵盤外形可選 ANSI、ISO、JIS，鍵帽可選美式 QWERTY、德文 QWERTZ、法文 AZERTY、日文 JIS 或隱藏字母與符號。這兩項設定只影響統計顯示，切換時各鍵次數保留在原來的實體位置。統計只涵蓋輸入法收到的支援鍵位，略過修飾鍵、標記為自動重複的擊鍵及已辨識的敏感欄位。多把鍵盤合併計算，單鍵提醒預設為 5,000 萬次，可調整或關閉，無法據此判斷實際軸體壽命。統計只在本機使用者資料夾的 `typing-stats.txt` 保存彙總數字，不記錄輸入內容或按鍵順序，可隨時清除。
-- **本機語音輸入（選用）**：可於設定下載台灣黑熊 BlackBear-ASR（預設，聽得懂臺灣國語）或 Qwen3-ASR 0.6B 模型並隨時切換，於本機 CPU 進行按住或免持語音辨識，錄音不離開電腦。
+### 中文整句選字
 
-詳細說明見 Wiki：[輸入方式與組字規則](https://github.com/KoukeNeko/Project-Key/wiki/Input-Methods)、[設定、隱私與本機資料](https://github.com/KoukeNeko/Project-Key/wiki/Settings-and-Privacy)。
+Project Key 會根據游標前的文字與正在輸入的句子排列候選字，並在預覽中以底線標出可能需要修正的字詞。輸入長句時，可先打完整句，再按 `↓` 開啟候選列，用 `Tab` 逐一檢查標示處。
 
-## 選字正確率
+- **注音**　支援大千、倚天、許氏、倚天 26 鍵及 IBM 排列。可開啟省略聲調、注音順序容錯或近似音。習慣逐字選字的使用者可在桌面版「打字」設定中啟用「ㄅ半模式」。
+- **拼音與雙拼**　提供 19 種方案，支援簡拼。桌面版可設定組字音節上限，或啟用數字鍵選字，搭配空白鍵逐詞確認。
+- **中英混打**　在注音模式下可連續輸入「我用GitHub管理專案」，無須切換語言。中英互轉也支援 `ChatGPT`、`iPhone` 等專有名稱的大小寫。
+  使用大千鍵盤時，請開啟中英混打與注音轉英文，並關閉簡拼和省略聲調。連續輸入四個以上對應聲母的小寫字母時，系統會優先辨識英文單字，查不到時會保留原文（如 `ythnb`）。只有兩、三個時，可按 Tab 還原英文。
+  連續輸入兩位以上的數字時，會保留數字與小數點，如「2026年」、`3.14`。同時能拼成帶聲調注音的數字以中文優先（`284` 為「大」），原數字列在候選字最後。
 
-盲測集 1,629 句（口語 874 句、新聞 755 句），以注音連續輸入整句、不手動選字，計算整句完全正確的比例。測試集與評測工具見 [tests/fair](tests/fair/README.md) 與 [tools/fair-eval](tools/fair-eval/README.md)；圖表與各語體排名見[盲測頁面](https://koukeneko.github.io/Project-Key/benchmark.html)。
+### 選字與修正
 
-| 輸入法 | 全部 | 口語 | 新聞 | 記憶體 |
-|---|---:|---:|---:|---:|
-| **Project Key 0.16.0** | **93.0%** | **95.7%** | **89.9%** | **約 72 MB** |
-| 0c（靈犀注音）0.2.17 | 90.9% | 92.3% | 89.1% | 543.2 MB |
-| 善解（BopoMola）1.1.0 | 89.9% | 95.2% | 83.8% | 254.9 MB |
-| macOS 內建注音（macOS 27.3） | 82.1% | 92.4% | 70.1% | 21.3 MB |
-| 唯音 5.1.4 | 64.6% | 72.5% | 55.4% | 51.5 MB |
-| 小麥注音 3.1.1 | 64.1% | 70.7% | 56.4% | 13.2 MB |
-| 簡單注音 3.1.1 | 2.8% | 4.5% | 0.8% | 29.9 MB |
-| ㄅ半注音 1.0 | 2.5% | 4.0% | 0.8% | 28.1 MB |
+以「我們把舊的程式重構成模組」為例，如果預覽將「程式」轉成「城市」，可以保留整句，只修改這個詞。
 
-另提供游標前的文字時：
+1. 用方向鍵將游標移至「城市」，按 `↓` 開啟候選列。
+2. 按「程式」對應的數字鍵完成選字。若還有其他標示處，可在選字時按 `Tab` 跳轉。
+3. 確認整句後按 `Enter` 送出。
 
-| 輸入法 | 全部 | 口語 | 新聞 |
-|---|---:|---:|---:|
-| **Project Key 0.16.0** | **94.2%** | **96.8%** | **91.1%** |
-| 善解（BopoMola）1.1.0 | 91.3% | 95.8% | 86.1% |
+若經常輸入同一個專有名詞，可在組字時按住 `Shift`，用左右鍵選取完整詞組，再按 `Enter` 加入自訂詞。
 
-- Project Key 與善解為引擎層級結果：Project Key 0.16.0 搭配 `models-2026-12-11`（舊安裝可於設定視窗更新）；善解依語體選設定，口語句用聊天設定、新聞句用書面設定。其餘為 macOS 安裝版實測（macOS 27.3，Apple M1 Pro）。
-- `models-2026-12-11` 沒有用測試集的句子訓練，候選模型以其他評測集挑選。但訓練語料加入政府新聞稿，是看過這份測試集的結果後才決定的，發布前也對候選模型在這份測試集上計分七次，所以 Project Key 這一列不算未見過測試集的結果；`models-2026-12-10` 為 92.4%（另提供前文時 93.7%）。
-- 記憶體為 macOS 峰值 footprint；0c 為常駐的三個行程合計（27.4 + 192.9 + 322.9 MB）。Project Key 的記憶體以 `models-2026-12-10` 量得。
+在設定中開啟「送出後重選注音詞」後，在支援讀取游標前文字的欄位，送出繁體注音整句後 10 秒內可按 `Shift+Backspace` 重選。面板從最後一個有其他候選的詞開始。按 `Ctrl+←` 或 `Ctrl+→`（macOS 按 `⌥←` 或 `⌥→`）切換目標詞，用方向鍵挑選候選，按 `Enter` 或數字鍵確認。每次只替換一個詞，按 `Esc` 保留原文。iOS 鍵盤在送出後按候選列的「重選」，用 `‹` `›` 切換目標詞。
+
+### 跨輸入方式的個人詞庫
+
+在「詞彙管理」編輯自訂詞或排除詞。注音、全拼和雙拼共用中文詞條。可只填詞讓引擎推算讀音，或在詞後指定注音或漢語拼音。漢語拼音優先解析，無法辨識時才嘗試目前方案。其他拼音方案若有同形異音，建議改寫成注音。
+
+| 自訂詞範例 | 效果 |
+|---|---|
+| `小鍵` | 由引擎推算讀音，所有中文方案共用 |
+| `小鍵 xiao3-jian4` | 所有中文方案共用，省略數字的音節不限聲調 |
+| `小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ @zhuyin` | 限注音，改用 `@pinyin` 則限拼音及雙拼 |
+| `東京 dong1-jing1 @ja=とうきょう` | 日文輸入也能以指定假名找到同一個詞 |
+| `小鍵 xiao3-jian4 @nospeech` | 即使有同名學習紀錄，也不加入語音提示 |
+
+標記放在明確讀音之後，以空格分隔。限定輸入方式的詞也會從語音提示移除。注音和拼音各自保存選字紀錄，讀音相符的多字詞可互相提高排序，單字和上下文偏好留在原輸入方式。日文學習紀錄維持獨立。
+
+#### 用字形或縮寫查詢自訂詞
+
+在中文模式且尚未組字時，按 `Ctrl+Shift+;` 開啟個人詞庫查詢。輸入每個字的倉頡五代碼或速成碼，字與字之間不用分隔。若自訂詞是 `東京 dong1-jing1 @key=tokyo`，輸入 `dwyrf`、`dwyf` 或 `tokyo` 都可以找到「東京」。縮寫限 1 到 64 個小寫英文字母。
+
+按 `Tab` 輪選同碼詞，按空白鍵或 Enter 送出，按 Esc 取消。這個查詢只涵蓋共用的自訂詞，每字採用一組倉頡碼，缺碼的詞仍可使用縮寫。關閉個人化時無法開啟查詢。
+
+### 日文輸入（Beta）
+
+支援羅馬字、注音與 JIS 假名。桌面版預設在輸入時即時轉換為漢字，也可開啟「日文傳統變換」，先輸入假名，再按空白鍵選字。
+
+- **調整文節**　開啟候選列後，用 `←`、`→` 切換文節，按住 `Shift` 搭配方向鍵縮短或延長選字範圍。
+- **詞彙補全**　輸入至少兩個假名後，按 `Shift+Tab` 預覽補全結果。例如輸入 `きょう` 可查看和曆日期。
+- **重新選字**　在支援讀取游標前文字的應用程式中，剛送出日文後可按 `Shift+Backspace` 重新選字。
+
+日文專名使用 [JMnedict](https://www.edrdg.org/enamdict/enamdict_doc.html) 離線索引。例如輸入 `みなみくりはしえき`，可直接選取「南栗橋駅」。日文隱私模式會停用選字學習、打字統計及重新選字。
+
+### 個人化與隱私
+
+- **詞彙管理**　可將常用人名、地名或專業術語加入自訂詞，排除不需要的候選字，或刪除單筆選字學習紀錄。
+- **打字統計**　預設關閉。啟用後可查看鍵盤熱力圖、左右手負荷及最近 7 個使用日的打字統計。本機僅保存彙總數字，不記錄輸入內容或按鍵順序。
+- **語音輸入**　可下載台灣黑熊 BlackBear-ASR 或 Qwen3-ASR 0.6B 模型，在本機完成辨識。支援按住錄音與免持錄音，錄音不會上傳。
+
+[輸入方式與組字規則](https://koukeneko.github.io/Project-Key/wiki/input-methods.html) · [設定與隱私](https://koukeneko.github.io/Project-Key/wiki/settings-and-privacy.html)
 
 ## 常用按鍵
 
-| 狀態 | 按鍵 | 動作 |
-|---|---|---|
-| ㄅ半模式（桌面版「打字」開啟） | 聲調鍵或一聲 `Space` | 注音逐字選字，空白鍵翻頁，數字鍵或 Enter 選字後立即送出 |
-| 拼音與雙拼（桌面版「打字」設定） | 拼音數字鍵選字 | 預設關閉。開啟後，候選列顯示時用數字列選字、空白鍵逐詞確認，數字列暫時無法標聲調 |
-| | 拼音組字音節上限 | 預設不限。超過上限時自動送出前面的完整詞，保留後面的音節供修改 |
-| 組字中 | `Space` | 注音：結束一聲音節，無未完成注音時開啟候選；拼音預設送出整句 |
-| | `↓` | 開啟候選 |
-| | 句尾 `→` | 開啟候選並移到第 2 個 |
-| | `Tab` / `Enter` | 依整句預覽送出整句（或轉換中英文）／送出組字 |
-| | `Shift+←`、`Shift+→` | 選取音節，按 `Enter` 加入自訂詞 |
-| | `` ` ``、`~` | 開啟符號表、表情符號表 |
-| | `F6`–`F10` | 日文：整段轉為平假名、片假名、半形片假名、全形英數、半形英數 |
-| | 數字鍵盤 `0–9`、`+ - * / .` | 直接輸入數字與運算符號；開啟「數字鍵盤選字」且候選列顯示中以 `1–9` 選字 |
-| 選字中 | `1–9` | 選取該列的字（每列 6–9 欄，預設 6） |
-| | `Tab` | 移至下一個可疑處 |
-| | `+` | 將反白的候選加入自訂詞 |
-| | `Delete` 或 `Shift+Backspace` | 排除反白的候選（按兩次） |
-| | `Alt+Backspace` | 忘記反白候選的學習紀錄 |
-| | `Backspace` | 加入或排除後立即按下時撤銷；其餘情況關閉候選 |
-| 送出後 | `Shift+1–9` | 開啟聯想詞時，送出常接在後面的詞 |
-| 任何時候 | 單按 `Shift` | 在「快捷鍵」啟用後，可切換已開啟的語言。關閉英文仍可切換中文與日文 |
-| | `Caps Lock` | 在「快捷鍵」啟用後切換英文。未啟用單按 Shift 時，依序切換已啟用的語言 |
-| | `Shift+Space` | 切換全形與半形 |
-| | 右 `Alt`（macOS 右 `⌥`） | 按住錄音、放開辨識；連按兩下免持錄音（須開啟語音輸入並下載模型） |
+| 操作時機 | 按鍵 | 功能 |
+| --- | --- | --- |
+| 注音組字中 | `Space` | 完成一聲音節，沒有未完成的注音時則開啟候選列 |
+| 拼音組字中 | `Space` | 預設送出整句，啟用數字鍵選字後改為逐詞確認 |
+| 中文組字中 | `↓` | 開啟候選列 |
+| 中文組字中 | `Shift+←`、`Shift+→` | 選取音節，再按 `Enter` 加入自訂詞 |
+| 選字中 | `1–9` | 依候選列顯示的編號選字 |
+| 選字中 | `Tab` | 跳至下一個有底線標示的字詞 |
+| 選字中 | `+` | 將反白的候選字加入自訂詞 |
+| 選字中 | 連按兩次 `Delete` | 排除反白的候選字 |
+| 選字中 | `Alt+Backspace` | 刪除反白候選字的學習紀錄 |
+| 加入或排除後 | `Backspace` | 立即撤銷上一步操作 |
+| 組字中 | `` ` ``、`~` | 分別開啟符號表、表情符號表 |
+| 日文組字中 | `F6`–`F10` | 依序轉為平假名、片假名、半形片假名、全形英數或半形英數 |
+| 一般輸入 | `Shift+Space` | 切換全形與半形 |
+| 語音輸入已啟用 | 右 `Alt`（macOS 右 `⌥`） | 按住錄音、放開辨識，連按兩下啟動免持錄音 |
 
-完整按鍵表（含 iOS、滑鼠與朗讀程式操作）見 Wiki：[完整按鍵表](https://github.com/KoukeNeko/Project-Key/wiki/Keybindings)。
+[更多按鍵與操作範例](docs/input.md) · [完整按鍵表](https://koukeneko.github.io/Project-Key/wiki/keybindings.html)
+
+<p align="center">
+  <a href="https://koukeneko.github.io/Project-Key/wiki/"><img alt="開啟 Project Key Wiki：使用說明與開發文件" src=".github/assets/wiki-banner.png" width="780"></a>
+</p>
+
+## 選字正確率
+
+第三批盲測涵蓋 19 類語料，共 5,700 句。測試在 macOS 上逐鍵輸入整句，中途不手動選字，只有整句與原文完全相符才計為正確。
+
+| 輸入法 | 全部（19 類） | 真實 4 類 | 生成 15 類 | 帶前文 | 記憶體（footprint） |
+|---|---:|---:|---:|---:|---:|
+| **Project Key 0.19.3**（加測） | **88.4%** | **86.6%** | **88.9%** | **90.3%** | **28.1 MB** |
+| **Project Key 0.17.4**（主批次基準） | **88.1%** | **86.2%** | **88.5%** | **90.0%** | 71.9 MB |
+| 善解輸入法 1.3.0（預設設定，加測） | 85.5% | 83.8% | 85.9% | 87.2% | 249.9 MB |
+| 靈犀注音（0c）0.2.19 | 84.1% | 84.6% | 84.0% | 84.1% | 280.9 MB |
+| macOS 內建注音（macOS 27.3） | 74.9% | 72.4% | 75.6% | 74.8% | 22.4 MB |
+| Taipo 0.1.0-beta | 71.3% | 69.9% | 71.6% | 71.3% | 129.5 MB |
+| 狗哥智慧輸入法 1.7.0 | 70.8% | 70.8% | 70.8% | 70.8% | 47.6 MB |
+| 千秋 1.2.10 | 68.8% | 66.2% | 69.5% | 68.8% | 40.5 MB |
+| 知音 0.1.9* | 54.2% | 53.8% | 54.2% | 54.4% | 2,081.9 MB |
+| 唯音 5.1.5 | 54.0% | 53.8% | 54.0% | 54.0% | 58.4 MB |
+| 琦琦輸入法 1.5.6（開發者實測） | 52.5% | 48.7% | 53.5% | 52.5% | 46.1 MB |
+| 小麥注音 3.1.1 | 52.2% | 56.2% | 51.1% | 52.2% | 13.7 MB |
+| 如喜 0.9.9.12.6 | 51.9% | 56.2% | 50.8% | 51.9% | 150.6 MB |
+
+[琦琦輸入法 1.5.6](https://polobread.github.io/KeyKeyWeb/benchmark.html) 為開發者於 2026-12-20 使用「好打注音／標準」在 M2 Pro、macOS 27.2.1 上的同集實測。第一組寫入 1 筆 Bigram 學習記錄，後兩組學習資料為空。
+
+主批次測試前會隔離使用者資料並關閉學習。善解輸入法受系統沙盒限制，沿用既有預設設定。記憶體欄列出主要測試條件下的峰值，多行程輸入法採各常駐行程峰值加總。
+
+\* 知音 0.1.9 的組字上限為 40 個注音符號，測試中 16 字以上的句子均遭截斷。
+
+0.19.3 使用 `models-2026-12-18`、善解輸入法 1.3.0 以預設設定，在同一批測試集上補測（主批次的善解輸入法 1.2.2 為 85.4%）。提供前文時，測試程式會在游標前放入最多 64 字的原文。
+
+**引擎補測**　[拉風輸入法 0.14.0](docs/benchmark.md#拉風輸入法引擎補測) 在同一批 5,700 句的無前文測試中答對 4,875 句（**85.5%**）。本次直接呼叫引擎，未列入上方 macOS 實裝版排名。
+
+[互動圖表](https://koukeneko.github.io/Project-Key/benchmark.html) · [各輸入法比較與測試條件](docs/benchmark.md) · [測試語料](tests/fair/README.md)
 
 ## 更新與移除
 
-| | 更新 | 移除 |
-|---|---|---|
-| macOS | `brew upgrade --cask project-key` | `brew uninstall --cask project-key` |
-| Windows | `scoop update project-key` | `scoop uninstall project-key` |
-| Linux | 再執行一次安裝指令（或 `apt`／`dnf upgrade`） | `curl -fsSL https://raw.githubusercontent.com/KoukeNeko/Project-Key/main/platforms/linux/uninstall.sh \| sh` |
+有新版本時，輸入法選單會顯示更新提示。macOS 的選字模型隨程式更新，語音模型可在設定中獨立下載。其他平台若只需更新選字模型，可前往「設定 → 關於 → 選字模型」。更新或移除程式後，系統會保留自訂詞、排除詞、選字紀錄及個人設定。
 
-有新版本時輸入法選單會提示更新；選字模型可於設定的「關於 > 選字模型」直接更新。自訂詞、排除詞、選字紀錄與設定於更新與移除後皆保留。
+| 安裝方式 | 更新 | 移除 |
+| --- | --- | --- |
+| macOS Homebrew | `brew upgrade --cask project-key` | `brew uninstall --cask project-key` |
+| Windows 安裝程式 | 執行[新版安裝程式][release] | 在「設定 → 應用程式」移除 Project Key |
+| Windows Scoop | `scoop update project-key` | `scoop uninstall project-key` |
+| Linux | 再次執行安裝指令，或透過套件管理員更新 | [執行移除指令](docs/installation.md#更新與移除) |
 
-## 相容性與從原始碼建置
+## 回報問題
 
-| 平台 | 系統需求 | 建置指令 | 需要工具 |
-|---|---|---|---|
-| **macOS** | macOS 13+（Apple 晶片） | `platforms/macos/build.sh`，再 `platforms/macos/install.sh` | Xcode / Command Line Tools、CMake |
-| **Windows** | Windows 11（x64 / ARM64） | `platforms\windows\build.ps1`，再 `platforms\windows\install.ps1` | Visual Studio 2026、.NET 10 SDK、uv |
-| **Linux** | Fcitx5（見上方表格） | `platforms/linux/build.sh`，再 `sudo cmake --install platforms/linux/build` | CMake、Ninja、Fcitx5／Qt／GTK 開發檔 |
-| **iOS** | iOS 17+（大千與拼音） | `platforms/ios/build.sh` | Xcode、XcodeGen |
+在桌面版開啟「設定 → 關於 → 自我診斷」，確認內容後按「複製診斷資訊」，可連同重現步驟貼到 [GitHub Issues](https://github.com/KoukeNeko/Project-Key/issues/new)。報告在本機產生，包含版本、執行環境、輸入設定與語音模型安裝狀態，不含輸入內容、自訂選字鍵文字、詞庫、學習紀錄或檔案路徑。無法判讀的選項顯示為 `unknown`。
 
-建置腳本會下載 [MCBOPOMOFO_COMMIT](MCBOPOMOFO_COMMIT) 指定的 McBopomofo、產生詞庫並執行引擎測試。下載發行版同款模型可執行 `tools/bigram-trainer/fetch-models.sh`。
+## 開發與建置
 
-## 專案結構與 Wiki
+各平台共用 [C++20 核心引擎](core/engine/)，負責組字、候選字排序與按鍵處理。[平台整合程式](platforms/) 分別使用 macOS InputMethodKit、Windows TSF、Linux Fcitx5 與開發中的 [iOS 鍵盤擴充功能](platforms/ios/README.md)。
 
-```text
-core/engine/        組字、選字與按鍵邏輯（C++20，各平台共用）；測試在 Tests/
-platforms/macos/    InputMethodKit 輸入法與設定 App
-platforms/windows/  TSF 文字服務（ProjectKey.dll）與引擎伺服器（ProjectKeyServer.exe）
-platforms/linux/    Fcitx5 附加元件、候選視窗、Qt/GTK 設定視窗與 GNOME Shell 擴充功能
-platforms/ios/      iOS 鍵盤擴充
-tools/              上下文模型訓練、選字評測與圖示產生
-tests/corpus/       評測語料
-distribution/       發行說明
-```
+建置腳本會下載 [指定版本](MCBOPOMOFO_COMMIT) 的小麥注音（McBopomofo）、產生詞庫並執行引擎測試。若要使用與發行版相同的選字模型，可執行 `tools/bigram-trainer/fetch-models.sh`。
 
-更多技術細節請見 **[Project Key Wiki](https://github.com/KoukeNeko/Project-Key/wiki)**：
-- [輸入方式與組字規則](https://github.com/KoukeNeko/Project-Key/wiki/Input-Methods)
-- [完整按鍵表](https://github.com/KoukeNeko/Project-Key/wiki/Keybindings)
-- [設定、隱私與本機資料](https://github.com/KoukeNeko/Project-Key/wiki/Settings-and-Privacy)
-- [架構與上下文模型](https://github.com/KoukeNeko/Project-Key/wiki/Architecture-and-Models)
-- [Linux 桌面整合與進階安裝](https://github.com/KoukeNeko/Project-Key/wiki/Linux-Desktop-Guide)
-- [macOS 與 Windows 平台細節](https://github.com/KoukeNeko/Project-Key/wiki/Windows-and-macOS-Notes)
+[各平台建置指令與工具需求](docs/installation.md#相容性與從原始碼建置) · [架構與上下文模型](https://koukeneko.github.io/Project-Key/wiki/engine.html) · [評測工具](tools/fair-eval/README.md)
 
----
+## 星星歷史紀錄
+
+<a href="https://www.star-history.com/?repos=koukeneko%2Fproject-key&type=date&releases=&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=koukeneko/project-key&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=koukeneko/project-key&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=koukeneko/project-key&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## 授權
 
-Project Key 以 [MIT](LICENSE) 授權發布。詞庫與選字引擎源自 [McBopomofo](https://github.com/openvanilla/McBopomofo)（MIT）。發行版所附上下文模型以 CC BY-SA 4.0 授權，補充詞彙後的詞庫以 LGPL-2.1-or-later 授權；詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+各檔案的 SPDX 授權與著作權資訊集中在 [REUSE.toml](REUSE.toml)，授權文字收錄於 [LICENSES/](LICENSES/)。新增第三方檔案時，請在專案預設規則之後加入對應條目，並執行 `uvx reuse lint` 檢查。
+
+Project Key 以 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE License）授權發布。詞庫與選字引擎源自 [McBopomofo](https://github.com/openvanilla/McBopomofo)（MIT）。發行版所附上下文模型以 CC BY-SA 4.0 授權，補充詞彙後的詞庫以 LGPL-2.1-or-later 授權；詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ### 商標
 
-macOS、iOS 為 Apple Inc. 的商標，Windows 為 Microsoft Corporation 的商標，Linux 為 Linus Torvalds 的註冊商標。Project Key 與上述公司無任何關聯，名稱僅用於說明支援的系統。
+macOS、iOS 為 Apple Inc. 的商標，Windows 為 Microsoft Corporation 的商標，Linux 為 Linus Torvalds 的註冊商標。Project Key 與上述公司無任何關聯，名稱僅用於識別相關平台。
+
+[release]: https://github.com/KoukeNeko/Project-Key/releases/latest

@@ -67,7 +67,7 @@ class Window {
   // The wheel over it: notches, down positive.
   std::function<void(int notches)> scrolled;
   // Shown only once the app has told its caret, not at the corner of its window.
-  bool needsCaret = false;
+  bool needsCaret = true;
   int minimumSurfaceWidth = 0, minimumSurfaceHeight = 0;  // Wayland only: transparent room beyond the frame
   Frame frame;
   // The parent draws the row. Only its rounded backdrop belongs to this window.
@@ -78,7 +78,8 @@ class Window {
 
   Frame proofFrame, hintFrame;
 
-  std::pair<int, int> surfaceExtent() const {
+  // padHeight: with minimumSurfaceHeight, room that only helps a window told its side (above()).
+  std::pair<int, int> surfaceExtent(bool padHeight = true) const {
     int left = std::min(0, frame.x), top = std::min(0, frame.y);
     int width = std::max(1, std::max(0, frame.x + frame.width) - left);
     int height = std::max(1, std::max(0, frame.y + frame.height) - top);
@@ -88,7 +89,7 @@ class Window {
       height = std::max(height, row.y < 0 ? -row.y : row.y + row.height);
     }
     width = std::max(width, minimumSurfaceWidth);
-    height = std::max(height, minimumSurfaceHeight);
+    if (padHeight) height = std::max(height, minimumSurfaceHeight);
     return {width, height};
   }
   bool mapped = false;
@@ -112,6 +113,9 @@ class Screen {
   // Whether the compositor moves popups across the caret itself (Wayland),
   // rather than Panel placing windows in screen coordinates.
   virtual bool compositorPlaces() const { return false; }
+  // Whether an app here may tell an old caret as it takes the focus: Chromium on X11 tells
+  // where its caret is only with a key, and its toolkit repeats the last one until then.
+  virtual bool repeatsOldCaret() const { return false; }
   // Subsurfaces need their parent mapped first and committed last. Independent
   // blur popups need the opposite order to stay behind the candidate content.
   virtual bool synchronizedBackdrops(const fcitx::InputContext&) const { return false; }

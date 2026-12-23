@@ -19,15 +19,19 @@ private let sharedDefaults: UserDefaults? = {
 struct ContentView: View {
   @State private var text = ""
   @State private var cleared = false
-  // The names and defaults of the engine's settings (core/engine/Controller.cpp, Settings::Name and
-  // DefaultValue), except 簡拼 and 聯想詞, on by default here as the keyboard has them.
+  // The names and defaults of the engine's settings (core/engine/common/Settings.cpp, Settings::Name and
+  // DefaultValue), except 簡拼, on by default here as the keyboard has it.
   // Setting::kKeyboardLayout: 大千, which the Zhuyin keys are, or a romanization, 5 on in Romanization's order.
   @AppStorage("KeyboardLayout", store: sharedDefaults) private var keyboardLayout = 0
-  @AppStorage("OmitTones", store: sharedDefaults) private var omitTones = true
+  @AppStorage("OmitTones", store: sharedDefaults) private var omitTones = false
   @AppStorage("Abbreviated", store: sharedDefaults) private var abbreviated = true
   @AppStorage("FuzzySounds", store: sharedDefaults) private var fuzzySounds = false
-  @AppStorage("AssociatedPhrases", store: sharedDefaults) private var associatedPhrases = true
+  @AppStorage("MixedInput", store: sharedDefaults) private var mixedInput = true
+  @AppStorage("CjkSpacing", store: sharedDefaults) private var cjkSpacing = false
+  @AppStorage("ZhuyinReconversion", store: sharedDefaults) private var zhuyinReconversion = false
   @AppStorage("RememberChoices", store: sharedDefaults) private var rememberChoices = true
+  @AppStorage("JapanesePrivate", store: sharedDefaults) private var japanesePrivate = false
+  @AppStorage("JapaneseTraditional", store: sharedDefaults) private var japaneseTraditional = false
   @AppStorage("Japanese", store: sharedDefaults) private var japanese = 0  // Setting::kJapanese: 1 romaji, 2 Zhuyin
   @AppStorage("IOS18Style", store: sharedDefaults) private var ios18Style = false  // the keyboard's kIOS18StyleKey
   @AppStorage("Haptics", store: sharedDefaults) private var haptics = 1  // kHapticsKey: 0 off, 1 light, 2 medium, 3 heavy
@@ -64,21 +68,28 @@ struct ContentView: View {
         } footer: {
           Text("完整取用用來讀寫下列設定，以及從 GIPHY 載入 GIF；只有打開 GIF 面板時才會連網。")
         }
-        Section {
+        Section("中文輸入方式") {
           Picker("輸入方式", selection: Binding(get: { Self.method(of: keyboardLayout).first }, set: { keyboardLayout = $0 })) {
             ForEach(Self.inputMethods, id: \.first) { Text($0.name).tag($0.first) }
           }
           // 注音 has only 大千, which needs no row.
           let method = Self.method(of: keyboardLayout)
           if method.layouts.count > 1 {
-            Picker("方案", selection: $keyboardLayout) {
+            Picker(method.first == 5 ? "拼音方案" : "雙拼方案", selection: $keyboardLayout) {
               ForEach(method.layouts.indices, id: \.self) { Text(method.layouts[$0]).tag(method.first + $0) }
             }
           }
+        }
+        .disabled(sharedDefaults == nil)
+        Section("注音") {
           Toggle(isOn: $omitTones) {
             Text("省略聲調")
             Text("開啟時拼完整音節可直接打下一個，ㄕㄉㄜ 為「是的」；關閉時按到已有注音的位置會換掉它，ㄋㄧ 再按 ㄨ 為 ㄋㄨ")
           }
+          Toggle("送出後重選注音詞", isOn: $zhuyinReconversion)
+        }
+        .disabled(sharedDefaults == nil)
+        Section("中文共用") {
           Toggle(isOn: $abbreviated) {
             Text("簡拼")
             Text("開啟時 ㄨㄇ 為「我們」，可省略聲調連打；關閉時同一般注音")
@@ -87,10 +98,19 @@ struct ContentView: View {
             Text("近似音")
             Text("開啟時，ㄓ/ㄗ、ㄔ/ㄘ、ㄕ/ㄙ、ㄣ/ㄥ、ㄢ/ㄤ 的字也會列出，排在原音之後")
           }
-          Toggle(isOn: $associatedPhrases) {
-            Text("聯想詞")
-            Text("開啟時，送出後列出常接在後面的詞，如「輸入」之後的「法」")
+          Toggle(isOn: $mixedInput) {
+            Text("中英混打")
+            Text("中文模式直接輸入英文與中英混合詞，如 USB線、CP值、GitHub")
           }
+          Toggle("中英間加空格", isOn: $cjkSpacing)
+        }
+        .disabled(sharedDefaults == nil)
+        Section("日文") {
+          Link("專名資料 © EDRDG · JMnedict", destination: URL(string: "https://www.edrdg.org/enamdict/enamdict_doc.html")!)
+          Link("JMnedict 授權 · CC BY-SA 4.0", destination: URL(string: "https://www.edrdg.org/edrdg/licence.html")!)
+          Link("日文語言模型 · CC BY-SA 4.0（維基百科、青空文庫、維基新聞、Tatoeba）", destination: URL(string: "https://github.com/KoukeNeko/Project-Key/blob/main/core/data/JAPANESE-SENTENCE-NOTICE.txt")!)
+          Toggle("日文隱私模式", isOn: $japanesePrivate)
+          Toggle("日文傳統變換", isOn: $japaneseTraditional)
           Picker(selection: $japanese) {
             Text("關閉").tag(0)
             Text("羅馬字（shi：し）").tag(1)
@@ -99,6 +119,9 @@ struct ContentView: View {
             Text("日文輸入（Beta）")
             Text("鍵盤多一個「あ」鍵：打羅馬字或注音成假名與漢字；注音只適用注音鍵盤")
           }
+        }
+        .disabled(sharedDefaults == nil)
+        Section("鍵盤與選字") {
           Toggle("記住選過的字", isOn: $rememberChoices)
           Toggle(isOn: $ios18Style) {
             Text("iOS 18 樣式")
@@ -128,6 +151,9 @@ struct ContentView: View {
         Section("試打") {
           TextField("輸入文字", text: $text, axis: .vertical)
             .lineLimit(3...8)
+        }
+        Section {
+          Link("贊助 Project Key · Buy Me a Coffee", destination: URL(string: "https://buymeacoffee.com/doeshing")!)
         }
       }
       .navigationTitle("Project Key")

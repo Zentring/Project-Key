@@ -159,6 +159,19 @@ try {
   "after Shift: [$(Text)]"
   if ((Text) -notmatch 'ok[今金]') { throw "expected English then ㄐㄧㄣ's word, got [$(Text)]" }
 
+  # Ctrl+Space, the system's IME switch, goes to English and back, and still does after a lone Shift (#133).
+  Press 0x20 -Control
+  Type-Keys 'ab'
+  Tap-Shift
+  Press 0x20 -Control
+  Type-Keys 'cd'
+  Press 0x20 -Control
+  Type-Keys 'rup '
+  Press 0x0D
+  Start-Sleep -Milliseconds 300
+  "after Ctrl+Space: [$(Text)]"
+  if ((Text) -notmatch 'abcd[今金]') { throw "expected abcd then ㄐㄧㄣ's word, got [$(Text)]" }
+
   # Zhuyin typed in English mode: the preview shows the conversion and the Tab
   # keycap; Tab turns it into a composition and switches to 中.
   Tap-Shift

@@ -5,6 +5,7 @@
 // write through Fcitx5's controller on D-Bus.
 #pragma once
 
+#include "common/PhraseHeader.h"
 #include <algorithm>
 #include <cctype>
 #include <iterator>
@@ -13,26 +14,39 @@
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <list>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "Models.h"
-#include "TypingStats.h"
-#include "PanelMetrics.h"
+#include "model/Models.h"
+#include "common/TypingStats.h"
+#include "common/PanelMetrics.h"
+#include "common/Settings.h"
+#include "common/Update.h"
 
+namespace ProjectKey { void EnableStorage(); }
 namespace ProjectKey::SettingsRows {
+
+using ProjectKey::kCustomSelectionKeys;  // the settings windows name and check 自訂選字鍵 as the engine does
+using ProjectKey::SelectionKeysError;
 
 constexpr char kFcitx[] = "org.fcitx.Fcitx5";
 constexpr char kConfig[] = "fcitx://config/addon/projectkey";
 constexpr char kReleases[] = "https://api.github.com/repos/KoukeNeko/Project-Key/releases/latest";
-constexpr char kAllReleases[] = "https://api.github.com/repos/KoukeNeko/Project-Key/releases?per_page=30";
+// shortcut: add-on releases (speech-, advanced-) are found only within the newest 100 releases, GitHub's
+// page limit; page through the list once an add-on release falls further back.
+constexpr char kAllReleases[] = "https://api.github.com/repos/KoukeNeko/Project-Key/releases?per_page=100";
+constexpr char kSponsorUrl[] = "https://buymeacoffee.com/doeshing";
+constexpr char kPrivacyUrl[] = "https://github.com/KoukeNeko/Project-Key/blob/main/PRIVACY.md";
 constexpr char kRepository[] = "https://github.com/KoukeNeko/Project-Key";
+constexpr char kReleasesPage[] = "https://github.com/KoukeNeko/Project-Key/releases";
 
 struct Contributor {
-  std::string name, profile, avatar;
+  std::string name, profile, avatar, role;
 };
 
 inline std::vector<Contributor> Contributors() {
@@ -41,10 +55,14 @@ inline std::vector<Contributor> Contributors() {
   std::vector<Contributor> people;
   std::string line;
   while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
     auto tab = line.find('\t');
     if (tab == std::string::npos) continue;
+    auto tab2 = line.find('\t', tab + 1);
+    std::string name = tab2 == std::string::npos ? line.substr(tab + 1) : line.substr(tab + 1, tab2 - tab - 1);
+    std::string role = tab2 == std::string::npos ? "code" : line.substr(tab2 + 1);
     std::filesystem::path image = line.substr(0, tab);
-    people.push_back({line.substr(tab + 1), "https://github.com/" + image.stem().string(), (dir / image).string()});
+    people.push_back({name, "https://github.com/" + image.stem().string(), (dir / image).string(), role});
   }
   return people;
 }
@@ -63,14 +81,14 @@ inline std::filesystem::path UserData() {
 }
 
 // Where the models the settings windows download go; the engine uses the newest of them
-// and the installed ones (core/engine/Models.h).
+// and the installed ones (core/engine/model/Models.h).
 inline std::filesystem::path DownloadedModels() {
   std::filesystem::path data = UserData();
   return data.empty() ? data : data / "models";
 }
 
 // A model downloaded apart from the 選字模型 and never bundled: a speech model
-// (core/engine/SpeechModel.h). It goes in a folder of its own, a release per folder as for the
+// (core/engine/speech/SpeechModel.h). It goes in a folder of its own, a release per folder as for the
 // models, and the addon uses the newest (NewestDownload). Its row offers <prefix>YYYY-MM-DD
 // releases published with all its files.
 struct AddOn {
@@ -84,8 +102,8 @@ struct AddOn {
     return data.empty() ? data : data / folder;
   }
 };
-// The speech models Setting::kSpeechModel chooses between, in its order, in SpeechFolder's folders
-// (core/engine/Controller.h).
+// The speech models dictation chooses between (Setting::kAutomaticSpeech), in kSpeechModel's order, in SpeechFolder's folders
+// (core/engine/controller/Controller.h).
 inline const AddOn kSpeechModels[] = {
     {"台灣黑熊 BlackBear-ASR", "blackbear", "blackbear-", {"speech.gguf", "speech-encoder.gguf"}, "移除台灣黑熊？", "將刪除此模型的所有版本與未完成的下載。重新下載後即可再次使用。"},
     {"Qwen3-ASR 0.6B", "speech", "speech-", {"speech.gguf", "speech-encoder.gguf"}, "移除 Qwen3-ASR？", "將刪除此模型的所有版本與未完成的下載。重新下載後即可再次使用。"},
@@ -96,6 +114,28 @@ inline const AddOn& SpeechAddOn(const std::string& folder) { return folder == kS
 
 inline std::filesystem::path DownloadedSpeech(int model) { return kSpeechModels[model == 1 ? 1 : 0].downloaded(); }
 
+inline const char* PhraseTitle(std::string_view name) {
+  if (name == "phrases.txt") return "自訂詞";
+  if (name == "exclude-phrases.txt") return "排除詞";
+  if (name == "japanese-phrases.txt") return "日文自訂詞";
+  if (name == "japanese-exclude-phrases.txt") return "日文排除詞";
+  return nullptr;
+}
+
+inline const char* PhraseTemplate(const std::string& name) {
+  const char* header;
+  if (name == "phrases.txt") {
+    header = "# 自訂詞彙\n# 每行寫一個詞，輸入法會自動推算讀音。若讀音不符，可在詞後加一個空格，再寫注音或拼音。\n# 以下三種寫法擇一。使用範例時，請移除行首的 # 和空格。\n# 小鍵\n# 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ\n# 小鍵 xiao3-jian4\n#\n# 用 - 連接音節，中間不留空格。\n# 注音一聲不標，其他聲調標在音節後，輕聲也放在最後（如 ㄉㄜ˙）。\n# 漢語拼音可跨方案共用，聲調用 1 到 5 表示，5 為輕聲，省略數字則不限聲調。\n# 讀音後可加 @zhuyin 或 @pinyin 限定輸入方式。\n# 加 @nospeech 停用語音提示，或加 @ja=と-う-きょ-う 指定日文讀音。\n# 加 @key=tokyo 可自訂縮寫。按 Ctrl+Shift+; 後可用縮寫、倉頡或速成查詞。\n# 以 # 開頭的行會略過。存檔後，下次打字時生效。\n";
+  } else if (name == "japanese-phrases.txt") {
+    header = "# 每行一個日文詞：詞、空白、平假名讀音\n# 讀音的假名以 - 連接，中間不留空白\n# 例：漢字 か-ん-じ\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
+  } else if (name == "japanese-exclude-phrases.txt") {
+    header = "# 每行一個不要出現的日文詞：詞、空白、讀音，格式同日文自訂詞\n# 選字時按 Delete 也會加到這裡\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
+  } else {
+    header = "# 排除詞\n# 每行寫一個不想在候選列表看到的詞，輸入法會自動推算讀音。\n# 若要指定讀音，請在詞後加一個空格，再寫注音或拼音。\n# 以下三種寫法擇一。使用範例時，請移除行首的 # 和空格。\n# 小鍵\n# 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ\n# 小鍵 xiao3-jian4\n#\n# 用 - 連接音節，中間不留空格。\n# 注音一聲不標，其他聲調標在音節後，輕聲也放在最後（如 ㄉㄜ˙）。\n# 漢語拼音可跨方案共用，聲調用 1 到 5 表示，5 為輕聲，省略數字則不限聲調。\n# 讀音後可加 @zhuyin 或 @pinyin 限定輸入方式。\n# 選字時按 Delete 也能將候選詞加入排除詞清單。\n# 以 # 開頭的行會略過。存檔後，下次打字時生效。\n";
+  }
+  return header;
+}
+
 // The user's own words, phrases.txt (core/engine Lexicon::loadUserPhrases), or the words never
 // offered, exclude-phrases.txt, which the addon reads again on the next composition after a
 // save; made first when missing. Empty when it cannot be made.
@@ -104,18 +144,15 @@ inline std::filesystem::path MadeUserFile(const std::string& name) {
   if (data.empty()) return {};
   std::filesystem::path file = data / name;
   std::error_code error;
-  if (std::filesystem::exists(file, error)) return file;
+  const char* header = PhraseTemplate(name);
+  if (std::filesystem::exists(file, error)) {
+    MigratePhraseHeader(file, header);
+    return file;
+  }
+  if (error) return {};
   std::filesystem::create_directories(data, error);
   std::ofstream out(file);
-  if (name == "phrases.txt") {
-    out << "# 每行一個詞：詞、空白、注音或拼音\n# 音節以 - 連接，中間不留空白\n# 注音一聲不標；其他聲調寫在音節後，輕聲寫 ˙（ㄉㄜ˙）\n# 拼音依目前選用的方案；聲調寫成音節後的 1 到 5（輕聲寫 5），不寫則不限聲調\n# 例：小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ，或 小鍵 xiao3-jian4\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
-  } else if (name == "japanese-phrases.txt") {
-    out << "# 每行一個日文詞：詞、空白、平假名讀音\n# 讀音的假名以 - 連接，中間不留空白\n# 例：漢字 か-ん-じ\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
-  } else if (name == "japanese-exclude-phrases.txt") {
-    out << "# 每行一個不要出現的日文詞：詞、空白、讀音，格式同日文自訂詞\n# 選字時按 Delete 也會加到這裡\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
-  } else {
-    out << "# 每行一個不要出現的詞：詞、空白、注音或拼音，格式同自訂詞\n# 選字時按 Delete 也會加到這裡\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n";
-  }
+  out << header;
   return out.good() ? file : std::filesystem::path();
 }
 
@@ -216,6 +253,9 @@ inline bool HasPartialDownload(const AddOn& addOn) {
   }
   return false;
 }
+
+// Whether dictation has a model to choose per mode: both downloaded (ResolveSpeechModel, Environment.h).
+inline bool BothSpeechModels() { return !AddOnVersion(kSpeechModels[0]).empty() && !AddOnVersion(kSpeechModels[1]).empty(); }
 
 inline bool CanRemoveAddOn(const AddOn& addOn) {
   return !AddOnVersion(addOn).empty() || HasPartialDownload(addOn);
@@ -327,16 +367,243 @@ inline std::string ShellQuoted(const std::string& text) {
   return quoted + "'";
 }
 
-// The update as a shell command: Homebrew builds the newest release from source (a few minutes)
-// and projectkey-link links its files where Fcitx5 and GNOME read them. What they print goes to
-// ~/.cache/projectkey-update.log, for when it fails.
-inline std::string UpdateCommand(const std::filesystem::path& prefix) {
+inline std::filesystem::path UpdateLogPath() {
   const char* cache = std::getenv("XDG_CACHE_HOME");
   const char* home = std::getenv("HOME");
-  std::filesystem::path log = cache && *cache ? std::filesystem::path(cache) : std::filesystem::path(home ? home : "/tmp") / ".cache";
-  return "mkdir -p " + ShellQuoted(log.string()) + " && { " + ShellQuoted((prefix / "bin/brew").string()) +
-         " upgrade fcitx5-projectkey && " + ShellQuoted((prefix / "bin/projectkey-link").string()) + "; } > " +
-         ShellQuoted((log / "projectkey-update.log").string()) + " 2>&1";
+  std::filesystem::path dir = cache && *cache ? std::filesystem::path(cache) : std::filesystem::path(home ? home : "/tmp") / ".cache";
+  return dir / "projectkey-update.log";
+}
+
+// Strips ANSI escape sequences and surrounding whitespace from a subprocess log line.
+inline std::string StripAnsiAndTrim(std::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for (size_t i = 0; i < input.size();) {
+    if (input[i] == '\x1b' && i + 1 < input.size() && input[i + 1] == '[') {
+      i += 2;
+      while (i < input.size() && !(input[i] >= '@' && input[i] <= '~')) ++i;
+      if (i < input.size()) ++i;
+      continue;
+    }
+    out.push_back(input[i++]);
+  }
+  while (!out.empty() && (out.front() == ' ' || out.front() == '\t' || out.front() == '\r' || out.front() == '\n')) out.erase(out.begin());
+  while (!out.empty() && (out.back() == ' ' || out.back() == '\t' || out.back() == '\r' || out.back() == '\n')) out.pop_back();
+  return out;
+}
+
+// The update as a shell command: Homebrew builds the newest release from source (a few minutes)
+// and projectkey-link links its files where Fcitx5 and GNOME read them. Output is piped to the UI
+// and mirrored to UpdateLogPath().
+inline std::string UpdateCommand(const std::filesystem::path& prefix) {
+  return ShellQuoted((prefix / "bin/brew").string()) + " upgrade fcitx5-projectkey && " +
+         ShellQuoted((prefix / "bin/projectkey-link").string());
+}
+
+// The bundled Traditional Chinese changelog JSON (core/data/changelog.json), installed beside data.txt.
+inline std::filesystem::path BundledChangelogPath() {
+  std::error_code error;
+  std::filesystem::path installed = std::filesystem::path(PROJECTKEY_DATA_DIR) / "changelog.json";
+  if (std::filesystem::exists(installed, error)) return installed;
+  return {};
+}
+
+struct ChangelogSection {
+  std::string title;
+  std::vector<std::string> items;
+};
+
+struct ChangelogRelease {
+  std::string version, date, summary, url;
+  std::vector<ChangelogSection> sections;
+};
+
+inline std::string TrimSpaces(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) s.remove_prefix(1);
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
+  return std::string(s);
+}
+
+// Strips basic Markdown inline formatting ([label](url), **bold**, `code`, commit links) for native labels.
+inline std::string CleanMarkdownInline(const std::string& input) {
+  std::string out;
+  out.reserve(input.size());
+  for (size_t i = 0; i < input.size();) {
+    if (input[i] == '[') {
+      size_t close = input.find("](", i + 1);
+      if (close != std::string::npos) {
+        size_t end = input.find(')', close + 2);
+        if (end != std::string::npos) {
+          std::string label = input.substr(i + 1, close - i - 1);
+          // Drop bare commit links like [`abc1234`](...)
+          bool isCommit = label.size() >= 9 && label.front() == '`' && label.back() == '`';
+          if (isCommit) {
+            for (size_t k = 1; k + 1 < label.size(); ++k) {
+              char c = label[k];
+              if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { isCommit = false; break; }
+            }
+          }
+          if (!isCommit) out += label;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    if (i + 1 < input.size() && input[i] == '*' && input[i + 1] == '*') {
+      i += 2;
+      continue;
+    }
+    if (input[i] == '`') {
+      ++i;
+      continue;
+    }
+    out.push_back(input[i++]);
+  }
+  // Collapse trailing " · " artifacts left after stripping commit links
+  std::string res = TrimSpaces(out);
+  while (res.size() >= 2 && res.substr(res.size() - 2) == "\xc2\xb7") {
+    res = TrimSpaces(res.substr(0, res.size() - 2));
+  }
+  return res;
+}
+
+// Extracts the `## 繁體中文` section from a GitHub Release Markdown body into structured sections + summary.
+inline bool ParseZhHantReleaseBody(const std::string& body, std::string& summary, std::vector<ChangelogSection>& sections) {
+  sections.clear();
+  summary.clear();
+  std::vector<std::string> lines;
+  for (size_t pos = 0; pos <= body.size();) {
+    size_t nl = body.find('\n', pos);
+    if (nl == std::string::npos) { lines.push_back(body.substr(pos)); break; }
+    lines.push_back(body.substr(pos, nl - pos));
+    pos = nl + 1;
+  }
+  size_t start = lines.size();
+  for (size_t i = 0; i < lines.size(); ++i) {
+    std::string t = TrimSpaces(lines[i]);
+    if (t == "## 繁體中文") { start = i + 1; break; }
+  }
+  if (start >= lines.size()) return false;
+
+  std::string intro;
+  std::string subHeading;
+  auto ensureSection = [&](const std::string& title) -> ChangelogSection& {
+    if (!sections.empty() && sections.back().title == title) return sections.back();
+    sections.push_back({title, {}});
+    return sections.back();
+  };
+
+  for (size_t i = start; i < lines.size(); ++i) {
+    std::string s = TrimSpaces(lines[i]);
+    if (s.empty()) continue;
+    if (s == "---" || s.rfind("## English", 0) == 0 || s.rfind("## 貢獻者", 0) == 0 ||
+        s.rfind("## ❤️", 0) == 0 || s.rfind("## Files", 0) == 0) {
+      break;
+    }
+    if (s.front() == '|' || s.front() == '>' || s.rfind("**完整變更紀錄**", 0) == 0 || s.rfind("完整變更紀錄", 0) == 0) continue;
+
+    if (s.rfind("####", 0) == 0) {
+      size_t p = s.find_first_not_of('#');
+      subHeading = CleanMarkdownInline(p == std::string::npos ? "" : s.substr(p));
+      continue;
+    }
+    if (s.rfind("##", 0) == 0) {
+      size_t p = s.find_first_not_of('#');
+      std::string title = CleanMarkdownInline(p == std::string::npos ? "" : s.substr(p));
+      if (!title.empty()) ensureSection(title);
+      subHeading.clear();
+      continue;
+    }
+    if ((s.rfind("- ", 0) == 0 || s.rfind("* ", 0) == 0)) {
+      std::string text = CleanMarkdownInline(s.substr(2));
+      if (text.empty()) continue;
+      auto& sec = sections.empty() ? ensureSection("更新內容") : sections.back();
+      if (!subHeading.empty() && text.rfind(subHeading, 0) != 0) text = subHeading + "：" + text;
+      sec.items.push_back(std::move(text));
+      continue;
+    }
+    std::string text = CleanMarkdownInline(s);
+    if (text.empty()) continue;
+    if (sections.empty()) {
+      if (intro.empty()) intro = text;
+    } else {
+      if (!subHeading.empty()) {
+        text = subHeading + " — " + text;
+        subHeading.clear();
+      }
+      sections.back().items.push_back(std::move(text));
+    }
+  }
+  sections.erase(std::remove_if(sections.begin(), sections.end(), [](const ChangelogSection& s) { return s.items.empty(); }), sections.end());
+  if (sections.empty() && !intro.empty()) sections.push_back({"更新內容", {intro}});
+  if (sections.empty()) return false;
+  summary = !intro.empty() ? intro : sections.front().items.front();
+  return true;
+}
+
+// The releases the update page offers and lists: the newest release's version, page and install.sh,
+// and the notes of each.
+struct ReleaseManifest {
+  std::string latest, htmlUrl, installShUrl, installShDigest;
+  std::vector<ChangelogRelease> releases;
+};
+
+// A release of GitHub's list, newest first, as each window's JSON library reads it.
+struct GitHubRelease {
+  std::string tag, htmlUrl, publishedAt, body, installShUrl, installShDigest;
+  bool draft = false, prerelease = false;
+};
+
+// Adds a published vX.Y.Z release, the first of which is the latest, and lists those with notes.
+inline void AddRelease(ReleaseManifest& manifest, const GitHubRelease& release) {
+  if (release.draft || release.prerelease || release.tag.size() < 2 || release.tag[0] != 'v') return;
+  std::string version = release.tag.substr(1);
+  if (VersionNumbers(version).empty()) return;
+  if (manifest.latest.empty()) {
+    manifest.latest = version;
+    manifest.htmlUrl = release.htmlUrl;
+    manifest.installShUrl = release.installShUrl;
+    manifest.installShDigest = release.installShDigest;
+  }
+  ChangelogRelease item;
+  item.version = version;
+  if (release.publishedAt.size() >= 10) item.date = release.publishedAt.substr(0, 10);
+  item.url = release.htmlUrl;
+  if (ParseZhHantReleaseBody(release.body, item.summary, item.sections)) manifest.releases.push_back(std::move(item));
+}
+
+// Whether `latest` is newer than this build, compared as the input method's own check does (Update.h).
+inline bool IsNewerThanInstalled(const std::string& latest) {
+  std::vector<unsigned long> newer = VersionNumbers(latest);
+  return !newer.empty() && newer > VersionNumbers(PROJECTKEY_VERSION);
+}
+
+// Only accept HTTPS release/script URLs belonging to Project Key on GitHub.
+inline bool SafeUpdateUrl(const std::string& url) {
+  return url.rfind("https://github.com/KoukeNeko/Project-Key/", 0) == 0 ||
+         url.rfind("https://objects.githubusercontent.com/", 0) == 0 ||
+         url.rfind("https://release-assets.githubusercontent.com/", 0) == 0;
+}
+
+inline bool ValidSha256Hex(const std::string& hex) {
+  if (hex.size() != 64) return false;
+  for (unsigned char c : hex) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+  }
+  return true;
+}
+
+// Non-Homebrew Linux update: downloads install.sh from a verified Project Key URL, requires a valid
+// SHA-256 digest, verifies it, and runs it (install.sh invokes pkexec when run without a terminal).
+// Returns empty string when the URL or SHA-256 digest is missing or invalid.
+inline std::string ScriptUpdateCommand(const std::string& url, const std::string& sha256) {
+  std::string target = url.empty() ? "https://github.com/KoukeNeko/Project-Key/releases/latest/download/install.sh" : url;
+  if (!SafeUpdateUrl(target)) return {};
+  std::string hex = sha256.rfind("sha256:", 0) == 0 ? sha256.substr(7) : sha256;
+  if (!ValidSha256Hex(hex)) return {};
+  return "tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && echo '==> 下載更新腳本…' && curl -fsSL " +
+         ShellQuoted(target) + " -o \"$tmp\" && printf '%s  %s\\n' " + ShellQuoted(hex) +
+         " \"$tmp\" | sha256sum -c - && sh \"$tmp\"";
 }
 
 // The settings window of the version just installed, to open once the update is done.
@@ -352,6 +619,394 @@ constexpr char kInputMethod[] = "projectkey";  // Fcitx5's name for it (projectk
 // 0 add it, 1 switch to it, 2 try it, 3 done.
 inline int WelcomeStep(bool added, bool inUse, bool tried) {
   return !added ? 0 : !tried && !inUse ? 1 : !tried ? 2 : 3;
+}
+
+inline const std::vector<const char*> kWelcomeZhuyinLayouts = {"大千", "倚天", "許氏", "倚天 26 鍵", "IBM"};
+inline const std::vector<const char*> kWelcomePinyinLayouts = {
+    "漢語拼音", "注音二式", "耶魯拼音", "華羅拼音", "通用拼音", "威妥瑪拼音",
+    "國語羅馬字", "拉丁化新文字", "郵政式拼音", "法式拼音", "德式拼音"};
+inline const std::vector<const char*> kWelcomeShuangpinLayouts = {
+    "微軟雙拼", "搜狗雙拼", "小鶴雙拼", "自然碼雙拼", "紫光雙拼", "智能 ABC 雙拼", "拼音加加雙拼", "國標雙拼"};
+
+inline bool IsZhuyinLayoutName(const std::string& layout) {
+  return std::find(kWelcomeZhuyinLayouts.begin(), kWelcomeZhuyinLayouts.end(), layout) != kWelcomeZhuyinLayouts.end();
+}
+
+inline int LayoutFamilyOf(const std::string& layout) {
+  if (IsZhuyinLayoutName(layout)) return 0;
+  if (std::find(kWelcomeShuangpinLayouts.begin(), kWelcomeShuangpinLayouts.end(), layout) != kWelcomeShuangpinLayouts.end()) return 2;
+  return 1;
+}
+
+inline const std::vector<const char*>& LayoutsForFamily(int family) {
+  if (family == 1) return kWelcomePinyinLayouts;
+  if (family == 2) return kWelcomeShuangpinLayouts;
+  return kWelcomeZhuyinLayouts;
+}
+
+struct WelcomeDirection {
+  bool traditional = true;
+  bool simplified = false;
+  std::string japanese = "關閉";  // 關閉, 羅馬字, 注音, かな
+  std::string layout = "大千";
+  bool boBan = false;
+  bool digitPicks = false;
+  bool mixedInput = true;
+  int switchKey = 0;  // 0 Shift, 1 Caps Lock, 2 Both
+  bool vertical = false;
+
+  bool hasChinese() const { return traditional || simplified; }
+  bool hasJapanese() const { return !japanese.empty() && japanese != "關閉"; }
+  bool isZhuyin() const { return IsZhuyinLayoutName(layout); }
+};
+
+struct WelcomePresetInfo {
+  const char* glyph;
+  const char* title;
+  const char* detail;
+};
+
+inline constexpr WelcomePresetInfo kWelcomePresets[4] = {
+    {"ㄅ", "繁體注音（整句）", "大千鍵盤、上下文選字"},
+    {"半", "傳統注音（ㄅ半）", "打完聲調逐字選字"},
+    {"拼", "拼音／雙拼", "漢語拼音、數字鍵選字"},
+    {"あ", "中・英・日多語", "繁中整句加日文羅馬字"},
+};
+
+inline void ApplyWelcomePreset(WelcomeDirection& dir, int preset) {
+  switch (preset) {
+    case 0:
+      dir.traditional = true;
+      dir.simplified = false;
+      dir.japanese = "關閉";
+      dir.layout = "大千";
+      dir.boBan = false;
+      dir.digitPicks = false;
+      dir.mixedInput = true;
+      break;
+    case 1:
+      dir.traditional = true;
+      dir.simplified = false;
+      dir.japanese = "關閉";
+      dir.layout = "大千";
+      dir.boBan = true;
+      dir.digitPicks = false;
+      dir.mixedInput = false;
+      break;
+    case 2:
+      dir.traditional = false;
+      dir.simplified = true;
+      dir.japanese = "關閉";
+      dir.layout = "漢語拼音";
+      dir.boBan = false;
+      dir.digitPicks = true;
+      dir.mixedInput = true;
+      break;
+    case 3:
+      dir.traditional = true;
+      dir.simplified = false;
+      dir.japanese = "羅馬字";
+      dir.layout = "大千";
+      dir.boBan = false;
+      dir.digitPicks = false;
+      dir.mixedInput = true;
+      break;
+    default:
+      break;
+  }
+}
+
+inline int MatchWelcomePreset(const WelcomeDirection& dir) {
+  for (int i = 0; i < 4; ++i) {
+    WelcomeDirection p = dir;
+    ApplyWelcomePreset(p, i);
+    if (dir.traditional == p.traditional && dir.simplified == p.simplified && dir.japanese == p.japanese &&
+        dir.layout == p.layout && dir.boBan == p.boBan &&
+        (dir.isZhuyin() || dir.digitPicks == p.digitPicks) &&
+        (dir.boBan || dir.mixedInput == p.mixedInput)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+template <class Lookup>
+WelcomeDirection DirectionFromConfig(Lookup value) {
+  WelcomeDirection dir;
+  auto flag = [&](const char* key, bool fallback) {
+    std::string v = value(key);
+    if (v == "True") return true;
+    if (v == "False") return false;
+    return fallback;
+  };
+  dir.traditional = flag("TraditionalChinese", true);
+  dir.simplified = flag("Simplified", false);
+  std::string ja = value("Japanese");
+  if (ja == "羅馬字" || ja == "注音" || ja == "かな" || ja == "關閉") dir.japanese = ja;
+  if (!dir.traditional && !dir.simplified && !dir.hasJapanese()) dir.traditional = true;
+  std::string layout = value("KeyboardLayout");
+  if (!layout.empty()) dir.layout = layout;
+  dir.boBan = flag("BoBan", false);
+  dir.digitPicks = flag("DigitPicks", false);
+  dir.mixedInput = flag("MixedInput", true);
+  bool shift = flag("ShiftToggle", true);
+  bool caps = flag("CapsLockToggle", false);
+  dir.switchKey = shift && caps ? 2 : (caps && !shift ? 1 : 0);
+  dir.vertical = value("Vertical") == "直式";
+  return dir;
+}
+
+inline std::vector<std::pair<std::string, std::string>> WelcomeConfigUpdates(const WelcomeDirection& dir) {
+  std::vector<std::pair<std::string, std::string>> out = {
+      {"TraditionalChinese", dir.traditional ? "True" : "False"},
+      {"Simplified", dir.simplified ? "True" : "False"},
+      {"Japanese", dir.japanese.empty() ? "關閉" : dir.japanese},
+      {"KeyboardLayout", dir.layout.empty() ? "大千" : dir.layout},
+      {"BoBan", (dir.isZhuyin() && dir.boBan) ? "True" : "False"},
+      {"DigitPicks", (!dir.isZhuyin() && dir.digitPicks) ? "True" : "False"},
+      {"MixedInput", dir.mixedInput ? "True" : "False"},
+      {"ShiftToggle", dir.switchKey != 1 ? "True" : "False"},
+      {"CapsLockToggle", dir.switchKey != 0 ? "True" : "False"},
+      {"Vertical", dir.vertical ? "直式" : "橫式"},
+  };
+  if (dir.simplified && !dir.traditional) {
+    out.push_back({"SimplifiedKeyboardLayout", "與繁體相同"});
+  }
+  return out;
+}
+
+struct TryHint {
+  std::string key;
+  std::string label;
+};
+
+inline std::vector<TryHint> WelcomeTryHints(const WelcomeDirection& dir) {
+  const std::string switchKey = dir.switchKey == 1 ? "Caps Lock" : "Shift";
+  const std::string switchLabel = (dir.hasChinese() && dir.hasJapanese()) ? "切換 中／英／日" : "切換語言";
+  if (!dir.hasChinese() && dir.hasJapanese()) {
+    return {{"Space", "轉換／選字"}, {"Enter", "送出"}, {switchKey, switchLabel}};
+  }
+  if (dir.isZhuyin() && dir.boBan) {
+    return {{"↑↓", "選字"}, {"Space", "翻頁"}, {"Enter", "送出"}, {switchKey, switchLabel}};
+  }
+  if (!dir.isZhuyin()) {
+    if (dir.digitPicks) {
+      return {{"1–9", "選字"}, {"Space", "確認詞彙"}, {"Enter", "送出"}, {switchKey, switchLabel}};
+    }
+    return {{"↓", "選字"}, {"Space", "送出整句"}, {switchKey, switchLabel}};
+  }
+  return {{"Space", "選字"}, {"Enter", "送出"}, {switchKey, switchLabel}};
+}
+
+template <class Tr>
+inline std::string WelcomeDirectionSummary(const WelcomeDirection& dir, Tr tr) {
+  std::vector<std::string> langs;
+  if (dir.traditional) langs.emplace_back(tr("繁體中文"));
+  if (dir.simplified) langs.emplace_back(tr("簡體中文"));
+  if (dir.hasJapanese()) {
+    std::string mode = dir.japanese == "注音" ? std::string(tr("注音"))
+                     : (dir.japanese == "かな" ? "JIS かな" : std::string(tr("羅馬字")));
+    langs.push_back(std::string(tr("日文")) + " (" + mode + ")");
+  }
+  std::string joinedLang;
+  for (size_t i = 0; i < langs.size(); ++i) joinedLang += (i ? " + " : "") + langs[i];
+  std::vector<std::string> parts = {joinedLang};
+  if (dir.hasChinese()) {
+    parts.emplace_back(tr(dir.layout.c_str()));
+    if (dir.isZhuyin()) {
+      parts.emplace_back(tr(dir.boBan ? "ㄅ半逐字" : "整句選字"));
+    } else if (dir.digitPicks) {
+      parts.emplace_back(tr("數字鍵選字"));
+    }
+  }
+  parts.emplace_back(tr(dir.vertical ? "直式" : "橫式"));
+  std::string out;
+  for (size_t i = 0; i < parts.size(); ++i) out += (i ? " · " : "") + parts[i];
+  return out;
+}
+
+inline std::string WelcomeDirectionSummary(const WelcomeDirection& dir) {
+  return WelcomeDirectionSummary(dir, [](const char* s) { return s; });
+}
+
+// Persistent UI state for the independent Post-Update (What's New) window, stored beside phrases.txt
+// so it works even before Fcitx5 is running.
+struct WelcomeState {
+  std::string lastSeenVersion;
+  bool showWhatsNewOnUpdate = true;
+};
+
+inline std::filesystem::path WelcomeStatePath() {
+  std::filesystem::path data = UserData();
+  return data.empty() ? data : data / "welcome-state.txt";
+}
+
+inline WelcomeState ReadWelcomeState() {
+  WelcomeState state;
+  std::filesystem::path path = WelcomeStatePath();
+  if (path.empty()) return state;
+  std::ifstream in(path);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+    if (k == "LastSeenVersion") state.lastSeenVersion = v;
+    else if (k == "ShowWhatsNewOnUpdate") state.showWhatsNewOnUpdate = (v != "0" && v != "false");
+  }
+  return state;
+}
+
+inline bool WriteWelcomeState(const WelcomeState& state) {
+  std::filesystem::path data = MadeUserFolder();
+  if (data.empty()) return false;
+  std::ofstream out(data / "welcome-state.txt");
+  out << "LastSeenVersion=" << state.lastSeenVersion << '\n';
+  out << "ShowWhatsNewOnUpdate=" << (state.showWhatsNewOnUpdate ? "1" : "0") << '\n';
+  return out.good();
+}
+
+inline bool ShouldShowWhatsNew(const WelcomeState& state, std::string_view currentVersion, bool alreadyInstalled) {
+  if (!state.showWhatsNewOnUpdate) return false;
+  auto curNums = VersionNumbers(std::string(currentVersion));
+  if (curNums.empty()) return false;
+  if (state.lastSeenVersion.empty()) return alreadyInstalled;
+  return curNums > VersionNumbers(state.lastSeenVersion);
+}
+
+struct WhatsNewEntry {
+  std::string title;
+  std::string detail;
+  bool local = true;
+  bool isFix = false;
+};
+
+struct WhatsNewSection {
+  std::string title;
+  std::vector<WhatsNewEntry> items;
+};
+
+struct WhatsNewDigest {
+  std::string versionBadge;
+  std::string fromVersion;
+  std::string date;
+  std::string summary;
+  std::string url;
+  int releaseCount = 0;
+  int localItemCount = 0;
+  int totalItemCount = 0;
+  std::vector<WhatsNewEntry> highlights;
+  std::vector<WhatsNewSection> sections;
+};
+
+inline bool IsIssueReferenceLine(std::string_view text) {
+  std::string t = TrimSpaces(text);
+  if (t.empty() || t.front() != '#') return false;
+  for (size_t i = 0; i < t.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(t[i]);
+    if (c == '#' || c == ' ' || c == ',' || (c >= '0' && c <= '9')) continue;
+    if (c == 0xc2 && i + 1 < t.size() && static_cast<unsigned char>(t[i + 1]) == 0xb7) { ++i; continue; }
+    return false;
+  }
+  return true;
+}
+
+inline bool IsPlatformLocalItem(const std::string& text, std::string_view platformTag) {
+  static constexpr std::string_view kTags[] = {"macOS", "Windows", "Linux", "iOS"};
+  for (std::string_view tag : kTags) {
+    std::string prefix = std::string(tag) + "｜";
+    if (text.rfind(prefix, 0) == 0) return tag == platformTag;
+  }
+  return true;
+}
+
+inline WhatsNewEntry SplitWhatsNewEntry(const std::string& raw, bool local, bool isFix) {
+  WhatsNewEntry entry;
+  entry.local = local;
+  entry.isFix = isFix;
+  for (const char* sep : {" — ", "：", ": "}) {
+    auto pos = raw.find(sep);
+    if (pos != std::string::npos && pos > 0 && pos < 90) {
+      entry.title = TrimSpaces(raw.substr(0, pos));
+      entry.detail = TrimSpaces(raw.substr(pos + std::strlen(sep)));
+      return entry;
+    }
+  }
+  entry.title = raw;
+  return entry;
+}
+
+inline WhatsNewDigest BuildWhatsNewDigest(const std::vector<ChangelogRelease>& releases,
+                                          std::string_view lastSeenVersion,
+                                          std::string_view currentVersion,
+                                          std::string_view platformTag = "Linux") {
+  WhatsNewDigest digest;
+  if (releases.empty()) return digest;
+
+  std::vector<const ChangelogRelease*> included;
+  auto seenNums = VersionNumbers(std::string(lastSeenVersion));
+  auto curNums = VersionNumbers(std::string(currentVersion));
+  const size_t limit = seenNums.empty() ? 1 : 5;
+  for (const auto& rel : releases) {
+    auto vNums = VersionNumbers(rel.version);
+    if (vNums.empty()) continue;
+    if (!curNums.empty() && vNums > curNums) continue;
+    if (!seenNums.empty() && vNums <= seenNums) break;
+    included.push_back(&rel);
+    if (included.size() >= limit) break;
+  }
+  if (included.empty()) included.push_back(&releases.front());
+
+  const ChangelogRelease& newest = *included.front();
+  digest.releaseCount = static_cast<int>(included.size());
+  digest.date = newest.date;
+  digest.url = newest.url;
+  digest.summary = newest.summary;
+  if (!lastSeenVersion.empty() && !seenNums.empty() && VersionNumbers(newest.version) > seenNums) {
+    digest.fromVersion = "v" + std::string(lastSeenVersion);
+  }
+  digest.versionBadge = digest.releaseCount > 1 && !digest.fromVersion.empty()
+      ? (digest.fromVersion + " → v" + newest.version)
+      : ("v" + newest.version);
+
+  // Build categorized entries and pick up to 3 top highlights (prefer local features/improvements first).
+  std::vector<WhatsNewEntry> featurePool, fixPool;
+  for (const ChangelogRelease* rel : included) {
+    for (const auto& sec : rel->sections) {
+      bool isFix = sec.title.find("修正") != std::string::npos || sec.title.find("安全") != std::string::npos;
+      bool isMaint = sec.title.find("維護") != std::string::npos || sec.title.find("測試") != std::string::npos;
+      WhatsNewSection outSec;
+      outSec.title = digest.releaseCount > 1 ? ("v" + rel->version + " · " + sec.title) : sec.title;
+      for (const std::string& raw : sec.items) {
+        if (IsIssueReferenceLine(raw)) continue;
+        // Skip continuation paragraphs that don't start a headline when collecting highlights.
+        bool isHeadline = raw.find(" — ") != std::string::npos || raw.find("：") != std::string::npos ||
+                          raw.find("｜") != std::string::npos;
+        bool local = IsPlatformLocalItem(raw, platformTag);
+        WhatsNewEntry entry = SplitWhatsNewEntry(raw, local, isFix);
+        if (isHeadline || outSec.items.empty()) {
+          outSec.items.push_back(entry);
+          digest.totalItemCount++;
+          if (local) digest.localItemCount++;
+          if (local && !isMaint && !entry.title.empty()) {
+            if (!isFix) featurePool.push_back(entry);
+            else fixPool.push_back(entry);
+          }
+        }
+      }
+      if (!outSec.items.empty()) digest.sections.push_back(std::move(outSec));
+    }
+  }
+  for (const auto& e : featurePool) {
+    if (digest.highlights.size() >= 3) break;
+    digest.highlights.push_back(e);
+  }
+  for (const auto& e : fixPool) {
+    if (digest.highlights.size() >= 3) break;
+    digest.highlights.push_back(e);
+  }
+  return digest;
 }
 
 // 恢復原廠設定's question, as on macOS (SettingsForm.swift) and Windows (MainWindow.xaml.cs). 恢復設定
@@ -387,8 +1042,9 @@ inline StatsPage TypingReport(bool clear = false, int shape = 0, int legends = 0
   if (clear) std::filesystem::remove(path, error);
   if (error) return {{}, "無法清除統計", true};
   if (!std::filesystem::exists(path, error) && !error) return {{}, "尚無統計。開啟後打字，再切回這裡更新。"};
+  LearningFile::lastFailure = nullptr;
   TypingStats stats(path.string());
-  if (!stats.saved()) return {{}, "無法讀取統計", true};
+  if (!stats.saved()) return {{}, LearningFile::lastFailure ? LearningFile::lastFailure : "無法讀取統計", true};
   return {stats.dashboard(shape, legends), "", true};
 }
 
@@ -416,21 +1072,89 @@ inline std::pair<size_t, size_t> FindLayout(const std::vector<InputMethod>& meth
 
 struct Row {
   // kHeading begins another group on the page, under its title; an empty title for none.
-  // kInputMethod is two rows: the 輸入方式 and, under it, the method's layouts.
+  // kInputMethod shares a line with the preceding language toggle.
   enum Kind {
-    kToggle, kChoice, kStats, kKey, kShortcut, kClearChoices, kEditPhrases, kShowFolder, kRestore, kSpeechModel, kHeading, kInputMethod,
+    kToggle, kChoice, kStats, kKey, kShortcut, kLearningRecords, kEditPhrases, kShowFolder, kRestore, kSpeechModel, kHeading, kInputMethod,
+    kMicrophone,  // 麥克風: a kChoice of the microphones there are (MicrophoneChoice)
     kThemeColor,  // a swatch for each of values, then the color CustomThemeColor keeps (ThemeSwatches)
+    kSelectionKeys,  // 自訂選字鍵's field: saved once SelectionKeysError finds nothing wrong, which it shows otherwise
   } kind;
-  const char* key;  // empty for kClearChoices, kShowFolder, kRestore and kHeading; the file's name for kEditPhrases
+  const char* key;  // empty for kLearningRecords, kShowFolder, kRestore and kHeading; the file's name for kEditPhrases
   const char* title;
   const char* detail = nullptr;              // a line under the row
   std::vector<const char*> values = {};      // kChoice: the config's names for its options
   std::vector<const char*> shown = {};       // kChoice: what the list says, when not the names
   const char* enabledWith = nullptr;         // the kToggle row's key that enables this row while on; null for always
   const std::vector<InputMethod>* methods = nullptr;  // kInputMethod's
+  enum class Section { Plain, Keyboards, Zhuyin, Pinyin, Shared };
+  Section section = Section::Plain;
+
+  static Row Heading(const char* title, Section section) {
+    Row heading{kHeading, "", title};
+    heading.section = section;
+    return heading;
+  }
 };
 
+// 麥克風's row as the kChoice it is shown as: 跟隨系統, saved as empty, then the microphones by name
+// (Microphone::Names), and the saved one too while it is unplugged. Kept as long as the windows that
+// show it, which hold on to the row.
+inline const Row& MicrophoneChoice(const Row& row, const std::vector<std::string>& names, const std::string& saved) {
+  static std::list<std::string> texts;
+  static std::list<Row> choices;
+  Row& choice = choices.emplace_back(row);
+  choice.kind = Row::kChoice;
+  choice.values = {""};
+  choice.shown = {"跟隨系統"};
+  auto add = [&](const std::string& name) {
+    const char* text = texts.emplace_back(name).c_str();
+    choice.values.push_back(text);
+    choice.shown.push_back(text);
+  };
+  for (const std::string& name : names) add(name);
+  if (!saved.empty() && std::find(names.begin(), names.end(), saved) == names.end()) add(saved);
+  return choice;
+}
+
+// A row's options, for the search (common/SettingsSearch.h), where its control does not list them.
+inline std::string OptionNames(const Row& row) {
+  std::string names;
+  for (const char* option : row.shown.empty() ? row.values : row.shown) names += (names.empty() ? "" : "\t") + std::string(option);
+  return names;
+}
+
+// Every method and layout of a kInputMethod row, for the search (common/SettingsSearch.h): its lists show one method's.
+inline std::string LayoutNames(const Row& row) {
+  std::string names;
+  for (const InputMethod& method : *row.methods) {
+    names += std::string("\t") + method.name + '\t' + method.layoutsTitle;
+    for (const char* layout : method.shown.empty() ? method.values : method.shown) names += std::string("\t") + layout;
+  }
+  return names.substr(1);
+}
+
 inline const std::vector<const char*> kZhuyinLayouts = {"大千", "倚天", "許氏", "倚天 26 鍵", "IBM"};
+
+// Forward declaration: ShowRow checks whether MixedInput supersedes ZhuyinToEnglish.
+template <class Value>
+bool RowEnabled(const Row& row, Value value);
+
+// Whether a kToggle or kChoice row shows. Only hide subordinate switches, keeping the parent and layout selectors
+// reachable, and the speech model choice while there is nothing to choose between.
+template <class Value>
+bool ShowRow(const Row& row, Value value) {
+  const std::string key = row.key;
+  if (key == "JapanesePrivate" || key == "JapaneseTraditional") {
+    const auto method = value("Japanese");
+    return !method.empty() && method != "關閉";
+  }
+  if (key == "CapsLockToggle") return value("EnglishMode") == "True";
+  if (key == "EnglishPhraseFirst") return value("ZhuyinToEnglish") == "True" || !RowEnabled(Row{Row::kToggle, "ZhuyinToEnglish", ""}, value);
+  if (key == "AutomaticSpeech" || key == "SpeechChinese" || key == "SpeechEnglish" || key == "SpeechJapanese") return BothSpeechModels();
+  return true;
+}
+
+inline constexpr char kMixedInputDisablesTabDetail[] = "已開啟中英混打，中文模式會直接輸入英文；關閉後可調整此項目";
 
 // Whether a row can be changed with the settings as value(key) has them: not while what it adjusts is off
 // (enabledWith), nor while a setting it cannot go with is on, as the engine then ignores it (Controller.cpp).
@@ -441,6 +1165,7 @@ bool RowEnabled(const Row& row, Value value) {
   const std::string key = row.key;
   if (row.enabledWith && !on(row.enabledWith)) return false;
   if (key == "RowWidth") return value("Vertical") != "直式";
+  if (key == "ShowWidthFill") return on("ShowModeBadge");  // and enabledWith FullWidthToggle
   // ㄅ半 applies to Zhuyin only. Keep shared options available for other enabled layouts.
   const auto zhuyin = [](const std::string& layout) {
     return std::find(kZhuyinLayouts.begin(), kZhuyinLayouts.end(), layout) != kZhuyinLayouts.end();
@@ -452,8 +1177,8 @@ bool RowEnabled(const Row& row, Value value) {
   const bool japaneseOn = !japanese.empty() && japanese != "關閉";
   const bool traditional = on("TraditionalChinese"), simplified = on("Simplified");
   const bool englishMode = on("EnglishMode"), fullWidthToggle = on("FullWidthToggle");
-  const bool boBan = on("BoBan"), abbreviated = on("Abbreviated");
-  const bool typingCandidates = on("TypingCandidates"), associatedPhrases = on("AssociatedPhrases");
+  const bool boBan = on("BoBan"), abbreviated = on("Abbreviated"), mixedInput = on("MixedInput");
+  const bool typingCandidates = on("TypingCandidates");
   // Generated by tools/settings-rules.py
   const bool chinese = traditional || simplified;
   const bool onlyTraditional = traditional && !simplified && !japaneseOn;
@@ -466,27 +1191,42 @@ bool RowEnabled(const Row& row, Value value) {
   const bool zhuyinSentence = hasZhuyin && !boBan;
   const bool canOmitTones = zhuyinSentence && !abbreviated;
   const bool chineseSentence = hasPinyin || zhuyinSentence;
+  const bool mixedInputActive = chineseSentence && mixedInput;
+  const bool canZhuyinToEnglish = !mixedInputActive;
   const bool doubtfulInput = zhuyinSentence || japaneseOn;
   const bool sentenceInput = chineseSentence || japaneseOn;
-  const bool canPickByKeypad = (sentenceInput && typingCandidates) || (chineseSentence && associatedPhrases);
+  const bool canPickByKeypad = sentenceInput && typingCandidates;
   // End generated rules
   if (key == "TraditionalChinese") return !onlyTraditional;
   if (key == "Simplified") return !onlySimplified;
   if (key == "SimplifiedToggle" || key == "SimplifiedKey") return canSwitchScript;
-  if (key == "ShiftToggle") return canShift;
+  if (key == "ShiftToggle" || key == "ShiftSide") return canShift;
   if (key == "ModePerApp") return canRemember;
+  if (key == "ZhuyinToEnglish") return canZhuyinToEnglish;
+  if (key == "EnglishPhraseFirst") return on("ZhuyinToEnglish") || mixedInputActive;
+  if (key == "TabSwitchesMode") return englishMode && (on("ZhuyinToEnglish") || mixedInputActive || on("EnglishToZhuyin"));
   if (key == "DigitPicks") return hasPinyin && typingCandidates;
-  if (key == "CompositionLimit") return hasPinyin;
+  if (key == "CompositionLimit" || key == "ShuangpinKeys") return hasPinyin;
   if (key == "BoBan") return hasZhuyin;
-  if (key == "SpaceAction") return zhuyinSentence;
+  if (key == "SpaceAction" || key == "ZhuyinReconversion") return zhuyinSentence;
   if (key == "OmitTones") return canOmitTones;
-  if (key == "FuzzySounds") return chinese;
-  if (key == "Abbreviated" || key == "AssociatedPhrases") return chineseSentence;
+  if (key == "FuzzySounds" || key == "HalfWidthPunctuation" || key == "BackslashKey" || key == "CjkSpacing") return chinese;
+  if (key == "Abbreviated" || key == "MixedInput") return chineseSentence;
   if (key == "KeypadPicks") return canPickByKeypad;
-  if (key == "CandidatePosition" || key == "TypingCandidates" || key == "ReturnAction") return sentenceInput;
+  if (key == kCustomSelectionKeys) return value("SelectionKeys") == "自訂";
+  if (key == "CandidatePosition" || key == "TypingCandidates" || key == "ReturnAction" || key == "AddWordCursor") return sentenceInput;
   if (key == "NextDoubtful") return doubtfulInput;
   if (key == "ProofPreview" || key == "ChoosingProof") return doubtfulInput && !on("InputWindow");
+  if (key == "SpeechChinese" || key == "SpeechEnglish" || key == "SpeechJapanese") return !on("AutomaticSpeech");  // kept for when it is off
   return true;
+}
+
+template <class Value>
+const char* RowDetail(const Row& row, Value value) {
+  if (row.key && std::string_view(row.key) == "ZhuyinToEnglish" && !RowEnabled(row, value)) {
+    return kMixedInputDisablesTabDetail;
+  }
+  return row.detail;
 }
 
 // A kKey or kShortcut row's key as it shows, from the config's form (Fcitx5's: modifiers and a
@@ -588,11 +1328,14 @@ inline std::string ThemeColorName(const char* name, int choice, uint32_t custom)
 inline const Row kCheckForUpdatesRow{Row::kToggle, "CheckForUpdates", "自動檢查更新"};
 
 // A page of the settings window, listed in its sidebar under its icon (a theme's icon name).
+inline constexpr char kInputSettings[] = "中文";
+inline constexpr char kLearning[] = "詞庫與學習";
+
 struct Group {
   const char* title;
   const char* icon;
   std::vector<Row> rows;
-  bool startsRun = false;  // set apart from the pages above it, as the runs are on macOS
+  const char* category = nullptr;
 };
 
 inline const std::vector<Group>& Groups() {
@@ -609,50 +1352,71 @@ inline const std::vector<Group>& Groups() {
     return choices;
   }();
   static const std::vector<Group> groups = {
-      {"輸入方式", "input-keyboard-symbolic",
+      {kInputSettings, "中",
        {
-           {Row::kHeading, "", "繁體中文"},
-           {Row::kToggle, "TraditionalChinese", "啟用"},
+           Row::Heading("中文鍵盤", Row::Section::Keyboards),
+           {Row::kToggle, "TraditionalChinese", "繁體中文"},
            {Row::kInputMethod, "KeyboardLayout", "輸入方式", nullptr, {}, {}, nullptr, &methods},
-           {Row::kHeading, "", "簡體中文"},
-           {Row::kToggle, "Simplified", "啟用", "與繁體中文都開啟時預設輸出簡體，可用選單或快捷鍵切回繁體"},
+           {Row::kToggle, "Simplified", "簡體中文", "與繁體中文都開啟時預設輸出簡體，可用選單或快捷鍵切回繁體"},
            {Row::kInputMethod, "SimplifiedKeyboardLayout", "輸入方式", nullptr, {}, {}, "Simplified", &simplifiedMethods},
-           {Row::kHeading, "", "日文"},
-           {Row::kChoice, "Japanese", "日文輸入（Beta）", "多一個「あ」模式：打羅馬字、注音或かな成假名與漢字，打錯中、日模式時按 Tab 轉換", {"關閉", "羅馬字", "注音", "かな"}, {"關閉", "羅馬字（shi：し）", "注音（ㄒㄧ：し）", "JIS かな（d：し）"}},
-           {Row::kHeading, "", "英文"},
+           Row::Heading("注音", Row::Section::Zhuyin),
+           {Row::kToggle, "BoBan", "ㄅ半模式", "輸入聲調後用方向鍵選字，空白鍵翻頁"},
+           {Row::kToggle, "OmitTones", "省略聲調", "ㄕㄉㄜ 直接成「是的」"},
+           {Row::kToggle, "ZhuyinReconversion", "送出後重選注音詞（Shift+Backspace）"},
+           Row::Heading("拼音與雙拼", Row::Section::Pinyin),
+           {Row::kToggle, "DigitPicks", "數字鍵選字", "開啟後無法用數字標聲調"},
+           {Row::kChoice, "CompositionLimit", "組字音節上限", "超過上限時，自動送出前面的完整詞，保留後面的音節供修改",
+            {"0", "2", "4", "8", "16", "32"}, {"不限", "2 個音節", "4 個音節", "8 個音節", "16 個音節", "32 個音節"}},
+           {Row::kToggle, "ShuangpinKeys", "雙拼顯示按鍵", "組字區顯示按下的雙拼鍵，不展開為漢語拼音"},
+           Row::Heading("中文共用", Row::Section::Shared),
+           {Row::kToggle, "Abbreviated", "簡拼", "ㄨㄇ 成「我們」"},
+           {Row::kToggle, "FuzzySounds", "近似音", "ㄓ/ㄗ、ㄣ/ㄥ 等的字也列出"},
+           {Row::kToggle, "MixedInput", "中英混打", "中文模式直接輸入英文與中英混合詞，如 USB線、CP值、GitHub"},
+           {Row::kToggle, "CjkSpacing", "中英間加空格"},
+       }, "語言"},
+      {"英文", "Ａ",
+       {
+           {Row::kHeading, "", "英文設定"},
            {Row::kToggle, "EnglishMode", "啟用", "關閉後，切換語言時會略過英文"},
+           {Row::kToggle, "CapsLockToggle", "Caps Lock 切換英文", "切換英文與上次使用的語言。關閉 Shift 切換時可輪流切換所有語言", {}, {}, "EnglishMode"},
+           {Row::kToggle, "EnglishPhraseFirst", "整段英文優先", "開頭可當注音時，「up next」列在「next」前"},
+       }},
+      {"日文", "あ",
+       {
+           {Row::kHeading, "", "日文設定"},
+           {Row::kChoice, "Japanese", "日文輸入（Beta）", "多一個「あ」模式：打羅馬字、注音或かな成假名與漢字，打錯中、日模式時按 Tab 轉換", {"關閉", "羅馬字", "注音", "かな"}, {"關閉", "羅馬字（shi：し）", "注音（ㄒㄧ：し）", "JIS かな（d：し）"}},
+           {Row::kToggle, "JapanesePrivate", "日文隱私模式", "停用日文選字學習、打字統計和再變換"},
+           {Row::kToggle, "JapaneseTraditional", "日文傳統變換", "先顯示假名，按空白鍵才轉換漢字"},
+       }},
+      {"一般設定", "preferences-system-symbolic",
+       {
            {Row::kHeading, "", "應用程式"},
            {Row::kToggle, "ModePerApp", "記住各 App 的輸入狀態", "切回 App 時恢復輸入語言、繁簡及全半形狀態"},
-           {Row::kToggle, "ShowModeOnFocus", "聚焦時顯示輸入模式", "切換視窗或點入輸入框時，顯示目前的輸入模式"},
-       }},
-      {"快捷鍵", "preferences-desktop-keyboard-shortcuts-symbolic",
+           {Row::kToggle, "ShowModeOnFocus", "聚焦時顯示輸入模式", "切換視窗或點入輸入框時，顯示目前的輸入模式", {}, {}, "ShowModeBadge"},
+           {Row::kHeading, "", "日期"},
+           {Row::kToggle, "Juche", "主體紀元", "今天、今年等日期也列出北韓紀年，如 主體115年"},
+       }, "共用設定"},
+      {"快捷鍵", "input-keyboard-symbolic",
        {
            {Row::kHeading, "", "切換語言"},
            {Row::kToggle, "ShiftToggle", "單按 Shift 切換語言", "單按回到上次使用的語言，連按可輪流切換已啟用的語言"},
-           {Row::kToggle, "CapsLockToggle", "Caps Lock 切換英文", "切換英文與上次使用的語言。關閉 Shift 切換時可輪流切換所有語言", {}, {}, "EnglishMode"},
+           {Row::kChoice, "ShiftSide", "切換語言的 Shift", nullptr, {"左右皆可", "左 Shift", "右 Shift"}, {}, "ShiftToggle"},
            {Row::kHeading, "", "繁簡切換"},
            {Row::kToggle, "SimplifiedToggle", "快捷鍵切換繁簡", "繁體中文與簡體中文都啟用時可用"},
            {Row::kShortcut, "SimplifiedKey", "繁簡切換鍵", nullptr, {}, {}, "SimplifiedToggle"},
            {Row::kHeading, "", "全半形"},
            {Row::kToggle, "FullWidthToggle", "Shift+Space 切換全形", "全形時英數與符號打成全形"},
+           {Row::kHeading, "", "標點符號"},
+           {Row::kChoice, "ControlPunctuation", "標點組合鍵", "中文模式下搭配標點鍵輸入全形標點；選 Ctrl 時，Shift+標點鍵輸入半形", {"Shift", "Ctrl"}},
+           {Row::kToggle, "HalfWidthPunctuation", "半形標點"},
+           {Row::kToggle, "BackslashKey", "\\ 鍵輸入反斜線"},
            {Row::kHeading, "", "表情符號"},
            {Row::kToggle, "EmojiList", "表情符號表"},
            {Row::kShortcut, "EmojiKey", "表情符號表鍵", nullptr, {}, {}, "EmojiList"},
-       }},
-      {"打字", "document-edit-symbolic",
-       {
-           {Row::kHeading, "", "注音與拼音"},
-           {Row::kToggle, "DigitPicks", "拼音數字鍵選字", "顯示候選列時，數字鍵選字，空白鍵逐詞確認。此時無法用數字標聲調"},
-           {Row::kChoice, "CompositionLimit", "拼音組字音節上限", "超過上限時，自動送出前面的完整詞，保留後面的音節供修改",
-            {"0", "2", "4", "8", "16", "32"}, {"不限", "2 個音節", "4 個音節", "8 個音節", "16 個音節", "32 個音節"}},
-           {Row::kToggle, "BoBan", "ㄅ半模式", "輸入聲調後用方向鍵選字，接著打注音就送出反白字。數字鍵直接選字，空白鍵翻頁"},
-           {Row::kToggle, "OmitTones", "省略聲調", "ㄕㄉㄜ 直接成「是的」"},
-           {Row::kToggle, "Abbreviated", "簡拼", "ㄨㄇ 成「我們」"},
-           {Row::kToggle, "FuzzySounds", "近似音", "ㄓ/ㄗ、ㄣ/ㄥ 等的字也列出"},
-           {Row::kHeading, "", "Tab 轉換"},
+           {Row::kHeading, "", "跨語言轉換（Tab）"},
            {Row::kToggle, "EnglishToZhuyin", "英文轉中文或日文", "用英文輸入 ji3，按 Tab 成「我」，開日文時 kitte 成「切手」", {}, {}, "EnglishMode"},
            {Row::kToggle, "ZhuyinToEnglish", "中文或日文轉英文", "中文或日文（羅馬字）模式打的 hello 按 Tab 成英文，注音也列入候選"},
-           {Row::kToggle, "EnglishPhraseFirst", "整段英文優先", "開頭可當注音時，「up next」列在「next」前", {}, {}, "ZhuyinToEnglish"},
+           {Row::kToggle, "TabSwitchesMode", "轉換後切換語言", nullptr},
        }},
 #ifdef PROJECTKEY_ADVANCED_MODEL
       {"語音輸入", "audio-input-microphone-symbolic",
@@ -660,14 +1424,35 @@ inline const std::vector<Group>& Groups() {
            {Row::kHeading, "", "錄音"},
            {Row::kToggle, "Dictation", "語音輸入（Beta）", "按住語音輸入鍵說話，放開後輸入；連按兩下則持續錄音"},
            {Row::kKey, "DictationKey", "語音輸入鍵", "開啟語音輸入時只用來錄音，App 收不到", {}, {}, "Dictation"},
+           {Row::kMicrophone, "Microphone", "麥克風", nullptr, {}, {}, "Dictation"},
            {Row::kHeading, "", "辨識模型"},
-           {Row::kChoice, "SpeechModel", "語音模型", "語音輸入使用的模型；可兩個都下載，切換後立即改用", {"台灣黑熊", "Qwen3-ASR"}},
+           {Row::kToggle, "AutomaticSpeech", "依輸入模式自動選擇", "自動選擇時，中文用台灣黑熊，英文與日文用 Qwen3-ASR。"},
+           {Row::kChoice, "SpeechChinese", "中文", nullptr, {"台灣黑熊", "Qwen3-ASR"}},
+           {Row::kChoice, "SpeechEnglish", "英文", nullptr, {"台灣黑熊", "Qwen3-ASR"}},
+           {Row::kChoice, "SpeechJapanese", "日文", nullptr, {"台灣黑熊", "Qwen3-ASR"}},
            // AddOnRow: its version, or a download
            {Row::kSpeechModel, "blackbear", kSpeechModels[0].title, "OpenFormosa 開發，聽得懂臺灣國語；約 1.5 GB"},
            {Row::kSpeechModel, "speech", kSpeechModels[1].title, "約 1 GB"},
        }},
 #endif
-      {"候選視窗", "view-grid-symbolic",
+      {"組字與選字", "view-list-ordered-symbolic",
+       {
+           {Row::kHeading, "", "選字行為"},
+           {Row::kChoice, "CandidatePosition", "選字起點", "開啟選字時，先選游標前或游標後的詞", {"游標後", "游標前"}, {"游標後（Windows）", "游標前（macOS）"}},
+           {Row::kToggle, "NextDoubtful", "選完跳到下一個可疑處", "選字後移到下一個可能選錯的字"},
+           {Row::kHeading, "", "操作方式"},
+           {Row::kChoice, "SelectionKeys", "選字鍵", "選字時用這些鍵選取；設為字母時，選字中按這些字母不會接著打字",
+            {"123456789", "asdfghjkl", "asdfgzxcvb", "自訂"}},
+           {Row::kSelectionKeys, kCustomSelectionKeys, "自訂選字鍵"},
+           {Row::kToggle, "KeypadPicks", "數字鍵盤選字", "打字時用數字鍵盤選候選列的字"},
+           {Row::kToggle, "WheelScroll", "滾輪捲動候選列", "在候選視窗上捲動時逐列移動"},
+           {Row::kHeading, "", "組字與送出"},
+           {Row::kChoice, "SpaceAction", "空白鍵", "組字時按空白鍵的動作；注音還沒打完時一律當作一聲，選「無動作」時按 ↓ 選字",
+            {"選字", "輸入空白", "送出整句", "無動作"}},
+           {Row::kChoice, "ReturnAction", "Enter 鍵", "組字時按 Enter 的動作；送出整句會把沒加聲調的音節也換成字", {"原樣送出", "送出整句"}},
+           {Row::kChoice, "AddWordCursor", "加詞後游標", "組字時用 Shift+方向鍵加入自訂詞後的游標位置", {"移到選取尾端", "移到句尾", "停在原地"}},
+       }},
+      {"外觀與顯示", "view-grid-symbolic",
        {
            {Row::kHeading, "", "顯示與排列"},
            {Row::kToggle, "TypingCandidates", "輸入時顯示候選字", "關閉後可按 ↓ 選字，整句預覽仍依下方設定顯示"},
@@ -677,44 +1462,30 @@ inline const std::vector<Group>& Groups() {
            {Row::kHeading, "", "顏色與效果"},
            {Row::kChoice, "Appearance", "外觀", "模糊需要 KDE、GNOME、niri，或開了輸入法模糊的 Hyprland。", {"自動", "淺色", "深色", "模糊"}},
            {Row::kThemeColor, "ThemeColor", "主題色", nullptr, {"青綠", "藍", "紫", "粉", "橘", "綠", "石墨", "跟隨系統", "自訂"}},
+           {Row::kToggle, "ShowModeBadge", "顯示切換提示", "切換語言、全半形或繁簡時，在游標旁顯示目前的模式"},
            {Row::kThemeColor, "BadgeColor", "切換提示色", "切換語言或全形時的浮動提示顏色",
-            {"青綠", "藍", "紫", "粉", "橘", "綠", "石墨", "跟隨系統", "自訂", "跟隨主題色", "白"}},
+            {"青綠", "藍", "紫", "粉", "橘", "綠", "石墨", "跟隨系統", "自訂", "跟隨主題色", "白"}, {}, "ShowModeBadge"},
            {Row::kToggle, "ShowWidthFill", "顯示全半形底色", "關閉後，浮動提示只顯示語言圖示，仍可切換全半形", {}, {}, "FullWidthToggle"},
            {Row::kHeading, "", "整句預覽"},
            {Row::kChoice, "ProofPreview", "輸入時", "候選視窗上方列出整句，標出可疑字", proofModes},
            {Row::kChoice, "ChoosingProof", "選字時", nullptr, proofModes},
            {Row::kToggle, "InputWindow", "獨立輸入視窗", "整句只顯示在候選視窗，App 內先放一個空白"},
-       },
-       true},
-      {"選字", "view-list-ordered-symbolic",
-       {
-           {Row::kHeading, "", "選字行為"},
-           {Row::kChoice, "CandidatePosition", "選字起點", "開啟選字時，先選游標前或游標後的詞", {"游標後", "游標前"}, {"游標後（Windows）", "游標前（macOS）"}},
-           {Row::kToggle, "NextDoubtful", "選完跳到下一個可疑處", "選字後移到下一個可能選錯的字"},
-           {Row::kToggle, "AssociatedPhrases", "聯想詞", "送出後列出常接的詞，Shift 加數字選取"},
-           {Row::kHeading, "", "操作方式"},
-           {Row::kToggle, "KeypadPicks", "數字鍵盤選字", "打字時用數字鍵盤選候選列的字"},
-           {Row::kToggle, "WheelScroll", "滾輪捲動候選列", "在候選視窗上捲動時逐列移動"},
-           {Row::kHeading, "", "組字與送出"},
-           {Row::kChoice, "SpaceAction", "空白鍵", "組字時按空白鍵的動作；注音還沒打完時一律當作一聲，選「無動作」時按 ↓ 選字",
-            {"選字", "輸入空白", "送出整句", "無動作"}},
-           {Row::kChoice, "ReturnAction", "Enter 鍵", "組字時按 Enter 的動作；送出整句會把沒加聲調的音節也換成字", {"原樣送出", "送出整句"}},
        }},
-      {"詞庫", "accessories-dictionary-symbolic",
+      {kLearning, "accessories-dictionary-symbolic",
        {
            {Row::kHeading, "", "個人化學習"},
            {Row::kToggle, "RememberChoices", "記住選過的字", "選過的字之後排在前面"},
-           {Row::kClearChoices, "", "選字紀錄"},
+           {Row::kLearningRecords, "", "學習紀錄"},
            {Row::kHeading, "", "中文詞庫"},
-           {Row::kEditPhrases, "phrases.txt", "自訂詞", "每行一個詞和注音或拼音，如 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ"},
+           {Row::kEditPhrases, "phrases.txt", "自訂詞", "每行一個詞，可只寫詞或附注音／拼音，如 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ"},
            {Row::kEditPhrases, "exclude-phrases.txt", "排除詞", "選字時按 Delete 也會加入"},
            {Row::kHeading, "", "日文詞庫"},
            {Row::kEditPhrases, "japanese-phrases.txt", "日文自訂詞", "每行一個詞和讀音，如 漢字 か-ん-じ"},
            {Row::kEditPhrases, "japanese-exclude-phrases.txt", "日文排除詞", "選字時按 Delete 也會加入"},
            {Row::kHeading, "", "資料位置"},
            {Row::kShowFolder, "", "資料夾", "自訂詞、排除詞與選字紀錄存放處"},
-       }},
-      {"打字統計", "view-statistics-symbolic",
+       }, "個人化"},
+      {"打字統計", "x-office-spreadsheet-symbolic",
        {
            {Row::kToggle, "TypingStats", "本機打字統計", "只計算小鍵收到的按鍵和送出字數。不儲存文字、按鍵順序或上傳資料"},
            {Row::kChoice, "SwitchLife", "單鍵敲擊提醒", "各鍵累計達到指定次數時提醒，僅供估算",
@@ -725,13 +1496,8 @@ inline const std::vector<Group>& Groups() {
             {"0", "1", "2", "3", "4", "5"}, {"依鍵盤外形", "美式 QWERTY", "德文 QWERTZ", "法文 AZERTY", "日文 JIS", "隱藏字母與符號"}},
            {Row::kStats, "", "使用概況"},
        }},
-      {"進階", "preferences-other-symbolic",
-       {
-           {Row::kHeading, "", "日期"},
-           {Row::kToggle, "Juche", "主體紀元", "今天、今年等日期也列出北韓紀年，如 主體115年"},
-       }},
       // Shown under 關於, the page the window adds last; the icon is that page's.
-      {"重設", "help-about-symbolic", {{Row::kRestore, "", "恢復原廠設定"}}, true},
+      {"重設", "help-about-symbolic", {{Row::kRestore, "", "恢復原廠設定"}}},
   };
   return groups;
 }

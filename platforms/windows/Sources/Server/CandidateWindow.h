@@ -15,7 +15,8 @@
 #include <string>
 
 #include "Common/Layout.h"
-#include "Controller.h"
+#include "common/Client.h"
+#include "common/Settings.h"
 
 namespace ProjectKey {
 
@@ -36,24 +37,32 @@ class CandidateWindow {
   // Place the proof beyond the candidates.
   void showProof(const PanelContent& proof, CandidateWindow& column, const PanelContent& rows, const RECT& anchor, HWND owner,
                  int appearance);
-  void hide();
+  void hide(int durationMs = Metrics::kWindowFadeMs);
   // Destroys the window; the next show makes a new one. On the thread that showed it.
   void close();
   bool visible() const { return hwnd_ && IsWindowVisible(hwnd_) && !cloaked_ && !hiding_; }
   RECT frame() const;
   const std::optional<PanelContent>& content() const { return content_; }
   // A left click on a candidate or the chevron; unset, clicks go to the app.
+  void cancelPress() { pressed_ = {}; }
   std::function<void(const Metrics::PanelHit&)> clicked;
   // The wheel over it: that many rows on, back when negative. Only while it takes clicks.
   std::function<void(int rows)> scrolled;
 
  private:
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+  struct CachedLine {
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    float width = 0, height = 0, baseline = 0;
+  };
   Metrics::PanelHit hitAt(POINT client) const;
   void hoverAt(POINT client);  // the candidate under the pointer, drawn on a faint highlight
   bool ensureWindow();
-  void useAppearance(int appearance);    // Setting::kAppearance, as the system's mode is now
+  bool useAppearance(int appearance);    // Setting::kAppearance, as the system's mode is now; true when changed
   void applyAppearance(int material, bool light);
+  void resetTarget();
+  ID2D1SolidColorBrush* solidBrush(D2D1_COLOR_F color);
+  void updateHoverFromCursor();
   void prepareToAppear();               // before the first paint of a showing
   void appear();                         // after it
   void finishHide();                     // once it has faded out
@@ -62,6 +71,15 @@ class CandidateWindow {
   void paint();
   void tick();
   void announceSelection();  // to screen readers, when the selected candidate changes
+  struct Placement {
+    RECT frame;
+    bool proofBelow;   // as proofBelow_
+    bool pagedColumn;  // 直式 with a page label under its column
+  };
+  Placement placeAt(const PanelContent& content, const RECT& anchor, D2D1_SIZE_F size, int extra) const;
+  void moveTo(const RECT& frame, int extra);
+  // Lays out what differs from the last content_: labels, page label, words and cells.
+  void measure(bool wordsChanged, bool cellsChanged);
   D2D1_SIZE_F fittingSize() const;
   float proofHeight() const;
   float rowHeight() const;
@@ -82,7 +100,20 @@ class CandidateWindow {
   Layout::Fonts fonts_;
   Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> target_;
+  Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
+  Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundCaps_;
+  D2D1_SIZE_U targetSize_{0, 0};
   std::optional<PanelContent> content_;
+  D2D1_SIZE_F cachedFitSize_{0, 0};
+  int lastExtra_ = 0;
+  uint32_t lastAccent_ = 0;
+  float labelWidth_ = 0;
+  std::string cachedLabels_;
+  std::vector<CachedLine> labelLines_;
+  std::vector<std::vector<CachedLine>> wordLines_;
+  std::string cachedPageLabel_;
+  CachedLine pageLine_;
+  float reservedPageWidth_ = 0;
   bool proofBelow_ = false;  // window above the text: proof row last, next to the text
   RECT placed_{};            // where the last show put the window, before any resize animation ends
   int material_ = 0;    // the system material that shows through: 1 Acrylic, 2 Mica, 3 Mica Alt, or 0 none
@@ -105,6 +136,7 @@ class CandidateWindow {
   bool fading_ = false, hiding_ = false;  // hiding_: fading out, already gone to the text service
   float fadeFrom_ = 0, fadeTo_ = 1;
   ULONGLONG fadeStart_ = 0;
+  int fadeDurationMs_ = Metrics::kWindowFadeMs;
   Metrics::PanelHit pressed_;  // what the left button went down on
   Metrics::PanelHit hover_;
   int wheelRest_ = 0;  // what the wheel turned short of a notch (WHEEL_DELTA), as a precise touchpad sends it
@@ -153,6 +185,7 @@ class ModeBadge {
   bool cloaked_ = false;   // with a material: mapped but out of sight, between showings
   bool settling_ = false;  // its material was just set, and is not up yet
   Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> target_;
+  D2D1_SIZE_U targetSize_{0, 0};
   Layout::Fonts fonts_;
   Microsoft::WRL::ComPtr<ID2D1Factory> factory_;
   HDC dc_ = nullptr;

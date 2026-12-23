@@ -1,7 +1,7 @@
 // Optional offline regression test. Link with BlackBear.cpp and the same
 // llama/ggml libraries as the app. Arguments: model directory, 16 kHz mono
 // float32 PCM file (native byte order), expected transcript without hotwords.
-#include "BlackBear.h"
+#include "speech/BlackBear.h"
 
 #include <fstream>
 #include <iostream>

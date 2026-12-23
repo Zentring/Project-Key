@@ -1,0 +1,104 @@
+# iOS 鍵盤
+
+iOS 版是開發中的自訂鍵盤，由提供設定的主程式與執行引擎的鍵盤擴充組成。本頁說明擴充如何使用共用引擎、注音鍵的觸控判斷，以及與桌面版不同的資料和功能範圍。
+
+## 專案組成
+
+`project.yml` 是 XcodeGen 的專案定義，包含 `ProjectKey` 主程式與 `Keyboard` 擴充，最低版本為 iOS 17。擴充直接編譯 `core/engine` 與 McBopomofo 的原始碼，沒有另外產生函式庫。引擎部分以資料夾指定，納入 `common`、`controller`、`engines` 與 `model` 的所有 `.cpp`；`speech` 不在其中，因此沒有語音辨識。
+
+| 檔案 | 內容 |
+| --- | --- |
+| `App/ProjectKeyApp.swift` | 啟用說明、設定表單與試打欄位 |
+| `Keyboard/KeyboardViewController.mm` | 鍵盤版面、引擎連接、候選列與各面板 |
+| `Keyboard/KeyOdds.mm` | 下一個注音鍵的機率 |
+| `Keyboard/GIFPanel.mm` | GIPHY 圖片面板 |
+
+`build.sh` 產生資源與專案，並以 Release 組態建置模擬器版本。未最佳化的引擎載入詞庫過慢，系統會放棄啟動該鍵盤並改用內建鍵盤。
+
+來源：[platforms/ios/project.yml:1-89]() [platforms/ios/build.sh:14-31]()
+
+## 引擎連接
+
+`SharedEnvironment()` 在每個擴充行程中建立一次，載入詞庫、二元模型、字元模型與中英混打詞表。系統經常重新啟動擴充，因此模型在背景預先讀取，減少第一次按鍵的等待。`candidatesAlwaysOpen` 設為開啟，完成音節後即可列出候選字。
+
+```mermaid
+flowchart TD
+  A["觸控按鍵"] --> B["send：建立 KeyEvent"]
+  B --> C["InPlaceReview::handleKey"]
+  C --> I["Controller"]
+  I --> D{"引擎是否處理"}
+  D -->|"是"| E["ClientAdapter"]
+  D -->|"否"| F["直接寫入 textDocumentProxy"]
+  E --> G["標記文字或送出文字"]
+  E --> H["重新載入候選列"]
+```
+
+一次按鍵可能讓引擎經過數個中間狀態。`batch` 期間會暫存組字區更新，只把最後的結果交給應用程式與候選列。送出文字前先清除標記文字，因為部分應用程式直接從標記狀態送出時會留下底線。替換游標前的文字時，每次 `deleteBackward` 會刪除一個完整字元，因此刪除次數依字元長度換算，不直接使用 UTF-16 單位數。
+
+`ClientAdapter` 沒有實作模式提示與提示音，相關方法為空。鍵盤也沒有語音輸入。
+
+來源：[platforms/ios/Keyboard/KeyboardViewController.mm:83-157]() [platforms/ios/Keyboard/KeyboardViewController.mm:159-226]() [platforms/ios/Keyboard/KeyboardViewController.mm:1177-1209]()
+
+## 鍵盤頁面
+
+中文頁依鍵盤方案顯示大千注音或拼音字母。每個注音鍵對應實體鍵盤的字元，引擎收到的內容與桌面版的大千鍵盤相同。`?123` 切換到全形標點頁。
+
+日文設定開啟後，會出現在中文與日文之間切換的按鍵。羅馬字輸入使用字母頁，注音式日文沿用大千鍵；中文使用拼音時，後者不可用。未開啟日文時模式鍵隱藏，所以目前無法從鍵盤進入英文頁。
+
+來源：[platforms/ios/Keyboard/KeyboardViewController.mm:251-298]() [platforms/ios/Keyboard/KeyboardViewController.mm:1334-1389]()
+
+## 觸控範圍與按鍵機率
+
+注音鍵較小，`KeyOdds` 會依目前音節估計下一個符號的機率。它先從詞庫取出每個音節的權重，再找出符合已輸入部分的音節。游標前有漢字時，會以 0.65 的權重混入字元模型的結果。
+
+```mermaid
+flowchart TD
+  A["目前音節"] --> C["KeyOdds::after"]
+  B["游標前最多兩個漢字"] --> C
+  C --> D["各鍵機率"]
+  D --> E["TouchMap"]
+  F["觸控座標"] --> E
+  E --> G["選定的注音鍵"]
+```
+
+`TouchMap` 將機率與觸控點到鍵中心的距離合併計分。可能性較高的鍵能延伸到相鄰鍵的邊緣，範圍不超過鍵寬的四分之一。機率中有 15% 平均分給所有鍵，沒有任何鍵會因機率過低而無法按到。拼音、日文、字母與符號頁使用一般按鍵範圍。
+
+來源：[platforms/ios/Keyboard/KeyOdds.mm:15-18]() [platforms/ios/Keyboard/KeyOdds.mm:73-158]() [platforms/ios/Keyboard/KeyboardViewController.mm:508-538]() [platforms/ios/Keyboard/KeyboardViewController.mm:1022-1074]()
+
+## 候選列與面板
+
+候選列依狀態顯示不同內容：選字時顯示可水平捲動的候選字，組字但未選字時顯示整句，重選已送出的詞時顯示該詞的候選字與操作按鈕，沒有輸入時顯示工具。候選字較多時可展開成覆蓋按鍵的格狀清單。
+
+點選候選字會呼叫 `chooseAndCommit()`，把整句一起送出。這與桌面版先替換詞語再繼續編輯的流程不同。
+
+主程式開啟「送出後重選注音詞」後，送出注音句子的十秒內，候選列會顯示「重選」。進入重選後，候選列提供取消、上一個詞、下一個詞與下一頁按鈕，各自對應實體鍵盤的按鍵；空白鍵套用目前的候選字，輸入其他字元則結束重選。這項設定預設關閉。
+
+沒有輸入時可開啟表情符號、GIF、顏文字與設定面板。最近使用的符號保存在鍵盤自己的偏好設定中，表情符號與顏文字各最多 32 項。
+
+來源：[platforms/ios/Keyboard/KeyboardViewController.mm:1413-1511]() [platforms/ios/Keyboard/KeyboardViewController.mm:1667-1679]() [platforms/ios/Keyboard/KeyboardViewController.mm:1914-1943]() [platforms/ios/Keyboard/KeyboardViewController.mm:1251-1264]() [core/engine/controller/CommitReview.h:17-24]()
+
+## 設定與完整取用
+
+主程式透過 App Group 的 `UserDefaults` 寫入設定，群組名稱由鍵盤的 `Info.plist` 提供。使用者未允許完整取用時，擴充無法讀取群組資料，會採用預設值，鍵盤內的設定控制項也會停用。
+
+多數設定沿用引擎的名稱與預設值，但簡拼預設開啟，候選字位置固定。觸覺回饋、字元預覽、iOS 18 樣式與自訂符號屬於鍵盤自己的設定。鍵盤每次出現時重新讀取這些值。
+
+主程式無法直接修改擴充容器中的學習紀錄。按下清除後，主程式將 `ClearChoicesRequest` 加一；鍵盤下次出現時與已完成的編號比較，不同才清除。
+
+來源：[platforms/ios/Keyboard/KeyboardViewController.mm:37-81]() [platforms/ios/Keyboard/KeyboardViewController.mm:993-1014]() [platforms/ios/Keyboard/KeyboardViewController.mm:1726-1753]() [platforms/ios/App/ProjectKeyApp.swift:11-41]() [platforms/ios/App/ProjectKeyApp.swift:142-150]()
+
+## 學習紀錄與網路
+
+`personal.txt` 與 `choices.txt` 存放在擴充容器的 Application Support。擴充沒有設定加密函式，因此共用儲存層會寫入明文，保護來自檔案權限與系統的容器隔離。這與桌面版的加密檔案不同，見[設定與儲存](settings.md)。鍵盤也沒有設定自訂詞與排除詞的檔案路徑。
+
+只有 GIF 面板的程式碼會連線到網路，並需要完整取用與建置時提供的 GIPHY 金鑰。請求內容是熱門圖片，或面板預設分類的關鍵字，不含輸入的文字。選取圖片後，資料會複製到剪貼簿，由使用者自行貼上。
+
+來源：[platforms/ios/Keyboard/KeyboardViewController.mm:130-147]() [core/engine/common/LearningFile.h:28-35]() [core/engine/common/LearningFile.h:195-199]() [platforms/ios/Keyboard/GIFPanel.mm:197-224]() [platforms/ios/Keyboard/GIFPanel.mm:306-318]()
+
+## 目前的模型範圍
+
+建置腳本加入 `bigram.bin`、`chars.bin` 與日文資料，不加入中文的 `sentence.bin`。擴充保留載入該檔案的程式碼，資源存在時才會使用。模型以唯讀方式映射到記憶體，以配合鍵盤擴充的記憶體限制。
+
+各模型的作用見[格狀解碼器與 n-gram](decoder.md)與[整句模型與背景重排](sentence-model.md)。
+
+來源：[platforms/ios/build.sh:2-6]() [platforms/ios/build.sh:16-23]() [platforms/ios/Keyboard/KeyboardViewController.mm:97-121]()

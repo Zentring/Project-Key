@@ -3,7 +3,7 @@
 # X11 or as a Wayland input method popup, and the settings windows (Settings/).
 # build.sh fetches McBopomofo (MIT) into build/mcbopomofo and points MCBOPOMOFO here.
 cmake_minimum_required(VERSION 3.16)
-project(fcitx5-projectkey VERSION 0.17.4 LANGUAGES C CXX)
+project(fcitx5-projectkey VERSION 0.21.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +15,6 @@ find_package(Fcitx5ModuleDBus REQUIRED)
 find_package(Fcitx5ModuleWayland REQUIRED)
 find_package(Fcitx5ModuleNotifications REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(ENCHANT REQUIRED IMPORTED_TARGET enchant-2)
 pkg_check_modules(PANEL REQUIRED IMPORTED_TARGET xcb xcb-xkb cairo cairo-xcb pangocairo wayland-client gio-2.0)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 include(GNUInstallDirs)
@@ -43,11 +42,19 @@ add_subdirectory("${MCBOPOMOFO}/Source/Engine" mcbopomofo EXCLUDE_FROM_ALL)
 # See: https://github.com/openvanilla/McBopomofo/pull/932
 target_compile_options(McBopomofoLMLib PRIVATE "SHELL:-include iterator")
 
+# What it learns, which the settings windows also list and delete (core/engine/model/LearningRecords.h).
+pkg_check_modules(STORAGE REQUIRED IMPORTED_TARGET libsecret-1 libcrypto)
+set(LEARNING_SOURCES "${CORE}/model/PersonalModel.cpp" "${CORE}/model/UserChoices.cpp" "${CORE}/model/LearningRecords.cpp")
+add_library(learning STATIC Sources/Storage.cpp ${LEARNING_SOURCES})
+target_link_libraries(learning PRIVATE PkgConfig::STORAGE)
+target_include_directories(learning PUBLIC "${CORE}" PRIVATE "${MCBOPOMOFO}/Source/Engine")  # CharModel.h includes MemoryMappedFile.h
 # The engine shared with macOS, Windows and iOS.
-add_library(engine STATIC "${CORE}/Composer.cpp" "${CORE}/Reading.cpp" "${CORE}/Bigram.cpp" "${CORE}/CharModel.cpp" "${CORE}/SentenceModel.cpp" "${CORE}/PersonalModel.cpp" "${CORE}/UserChoices.cpp" "${CORE}/MixedWords.cpp" "${CORE}/Controller.cpp" "${CORE}/InputMacro.cpp")
+file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS "${CORE}/common/*.cpp" "${CORE}/controller/*.cpp" "${CORE}/engines/*.cpp" "${CORE}/model/*.cpp")
+list(REMOVE_ITEM ENGINE_SOURCES ${LEARNING_SOURCES})
+add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC "${CORE}" "${MCBOPOMOFO}/Source/Engine")
 find_package(Threads REQUIRED)  # SentenceModel's matrix products
-target_link_libraries(engine PUBLIC McBopomofoLMLib MandarinLib gramambular2_lib Threads::Threads)
+target_link_libraries(engine PUBLIC learning McBopomofoLMLib MandarinLib gramambular2_lib Threads::Threads)
 # The advanced model the settings windows download (core/engine/AdvancedModel.h) runs on llama.cpp
 # (MIT), built in from a checkout when one is given; without it the addon never asks for one.
 set(PROJECTKEY_LLAMA "" CACHE PATH "llama.cpp checkout, for the advanced model (optional)")
@@ -57,22 +64,28 @@ if(PROJECTKEY_LLAMA)
   foreach(option GGML_NATIVE GGML_OPENMP LLAMA_BUILD_TESTS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_TOOLS LLAMA_BUILD_SERVER LLAMA_CURL MTMD_VIDEO)
     set(${option} OFF CACHE BOOL "" FORCE)
   endforeach()
-  # mtmd, llama.cpp's audio input, for the speech model (core/engine/SpeechModel.h).
+  # mtmd, llama.cpp's audio input, for the speech model (core/engine/speech/SpeechModel.h).
   set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
-  foreach(option GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
-    set(${option} ON CACHE BOOL "" FORCE)
-  endforeach()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    foreach(option GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
+      set(${option} ON CACHE BOOL "" FORCE)
+    endforeach()
+  endif()
   add_subdirectory("${PROJECTKEY_LLAMA}" llama EXCLUDE_FROM_ALL)
-  target_sources(engine PRIVATE "${CORE}/SpeechModel.cpp" "${CORE}/BlackBear.cpp" "${CORE}/Microphone.cpp")
+  target_sources(engine PRIVATE "${CORE}/speech/Microphone.cpp")
   target_compile_definitions(engine PUBLIC PROJECTKEY_ADVANCED_MODEL)
-  target_link_libraries(engine PUBLIC llama mtmd PRIVATE vendor::miniaudio ${CMAKE_DL_LIBS})
+  target_link_libraries(engine PUBLIC llama PRIVATE vendor::miniaudio ${CMAKE_DL_LIBS})
+  # The speech model runs in a program of its own, as on macOS (core/engine/speech/SpeechHelper.cpp): its
+  # gigabyte is never in Fcitx5's memory, and goes back to the system when dictation is turned off.
+  add_executable(projectkey-speech "${CORE}/speech/SpeechHelper.cpp" "${CORE}/speech/SpeechModel.cpp" "${CORE}/speech/BlackBear.cpp")
+  target_include_directories(projectkey-speech PRIVATE "${CORE}")
+  target_link_libraries(projectkey-speech PRIVATE llama mtmd)
 endif()
 
-foreach(test ComposerTest ControllerTest)
+foreach(test ComposerTest ControllerTest JapaneseEval RefineReplay)
   add_executable(${test} "${CORE}/Tests/${test}.cpp")
   target_link_libraries(${test} engine)
 endforeach()
-# Includes SentenceModel.cpp whole to test its thread pool, so it does not link the engine.
 add_executable(PoolStressTest "${CORE}/Tests/PoolStressTest.cpp")
 target_include_directories(PoolStressTest PRIVATE "${CORE}")
 target_link_libraries(PoolStressTest engine Threads::Threads)
@@ -82,7 +95,7 @@ add_executable(DictationShortcutTest Sources/DictationShortcutTest.cpp)
 target_link_libraries(DictationShortcutTest PRIVATE Fcitx5::Utils)
 add_executable(RowsTest Settings/RowsTest.cpp)
 target_include_directories(RowsTest PRIVATE "${CORE}")
-target_compile_definitions(RowsTest PRIVATE PROJECTKEY_DATA_DIR="${DATA_DIR}")
+target_compile_definitions(RowsTest PRIVATE PROJECTKEY_DATA_DIR="${DATA_DIR}" PROJECTKEY_VERSION="${PROJECT_VERSION}")
 
 # On Wayland: the input method popups the candidate window goes into (wlroots' protocol, as Fcitx5
 # uses) or, under KWin's input method (v1), its input panel surfaces, the blur behind them where the compositor offers it (wayland-protocols' staging, newer than
@@ -103,7 +116,7 @@ add_library(projectkey MODULE Sources/ProjectKey.cpp Sources/Panel.cpp Sources/X
   ${WAYLAND_PROTOCOL_SOURCES})
 target_include_directories(projectkey PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(projectkey PRIVATE engine Fcitx5::Core Fcitx5::Utils Fcitx5::Module::DBus Fcitx5::Module::Wayland Fcitx5::Module::Notifications
-  PkgConfig::ENCHANT PkgConfig::PANEL)
+  PkgConfig::PANEL)
 if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL 5.1.11)
   target_compile_definitions(projectkey PRIVATE PROJECTKEY_CUSTOM_INFO)
 endif()
@@ -113,16 +126,18 @@ set_target_properties(projectkey PROPERTIES PREFIX "")
 
 # The settings window, opened from the Fcitx5 menu or the app launcher through the
 # projectkey-settings script: Qt on KDE, GTK (libadwaita) on GNOME when it is built.
-add_executable(projectkey-settings-qt Settings/Qt.cpp)
+file(GLOB SETTINGS_QT CONFIGURE_DEPENDS Settings/Qt*.cpp)
+add_executable(projectkey-settings-qt ${SETTINGS_QT})
 # Fcitx5's key names, for the key the 語音輸入鍵 row records.
-target_link_libraries(projectkey-settings-qt PRIVATE Qt${PROJECTKEY_QT}::Widgets Qt${PROJECTKEY_QT}::DBus Qt${PROJECTKEY_QT}::Network Fcitx5::Utils)
+target_link_libraries(projectkey-settings-qt PRIVATE learning Qt${PROJECTKEY_QT}::Widgets Qt${PROJECTKEY_QT}::DBus Qt${PROJECTKEY_QT}::Network Fcitx5::Utils)
 target_include_directories(projectkey-settings-qt PRIVATE "${CORE}")  # Models.h
 target_compile_definitions(projectkey-settings-qt PRIVATE PROJECTKEY_VERSION="${PROJECT_VERSION}" PROJECTKEY_DATA_DIR="${DATA_DIR}")
 # libadwaita 1.5 for its dialogs; older ones (Ubuntu 22.04's 1.1) get the Qt window.
 pkg_check_modules(ADWAITA IMPORTED_TARGET libadwaita-1>=1.5 libsoup-3.0 json-glib-1.0)
 if(ADWAITA_FOUND)
-  add_executable(projectkey-settings-gtk Settings/Gtk.cpp)
-  target_link_libraries(projectkey-settings-gtk PRIVATE PkgConfig::ADWAITA)
+  file(GLOB SETTINGS_GTK CONFIGURE_DEPENDS Settings/Gtk*.cpp)
+  add_executable(projectkey-settings-gtk ${SETTINGS_GTK})
+  target_link_libraries(projectkey-settings-gtk PRIVATE learning PkgConfig::ADWAITA)
   target_include_directories(projectkey-settings-gtk PRIVATE "${CORE}")  # Models.h
   target_compile_definitions(projectkey-settings-gtk PRIVATE PROJECTKEY_VERSION="${PROJECT_VERSION}" PROJECTKEY_DATA_DIR="${DATA_DIR}")
   install(TARGETS projectkey-settings-gtk DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -130,14 +145,24 @@ else()
   message(STATUS "libadwaita 1.5, libsoup 3 or json-glib missing: building only the Qt settings window")
 endif()
 # The 進階模型 row, only where the addon can use what it downloads.
+# And the 麥克風 row, which lists the microphones as the addon's recording finds them.
 if(PROJECTKEY_LLAMA)
-  target_compile_definitions(projectkey-settings-qt PRIVATE PROJECTKEY_ADVANCED_MODEL)
+  set(SETTINGS_WINDOWS projectkey-settings-qt)
   if(ADWAITA_FOUND)
-    target_compile_definitions(projectkey-settings-gtk PRIVATE PROJECTKEY_ADVANCED_MODEL)
+    list(APPEND SETTINGS_WINDOWS projectkey-settings-gtk)
   endif()
+  foreach(window ${SETTINGS_WINDOWS})
+    target_compile_definitions(${window} PRIVATE PROJECTKEY_ADVANCED_MODEL)
+    target_sources(${window} PRIVATE "${CORE}/speech/Microphone.cpp")
+    target_link_libraries(${window} PRIVATE vendor::miniaudio ${CMAKE_DL_LIBS})
+  endforeach()
 endif()
 
 install(TARGETS projectkey DESTINATION "${FCITX_INSTALL_LIBDIR}/fcitx5")
+if(PROJECTKEY_LLAMA)  # beside the addon, which starts it by this path
+  target_compile_definitions(projectkey PRIVATE PROJECTKEY_SPEECH_HELPER="${FCITX_INSTALL_ADDONDIR}/projectkey-speech")
+  install(TARGETS projectkey-speech DESTINATION "${FCITX_INSTALL_LIBDIR}/fcitx5")
+endif()
 install(TARGETS projectkey-settings-qt DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(PROGRAMS projectkey-settings DESTINATION "${CMAKE_INSTALL_BINDIR}")
 # By full path: a session's PATH may not have the install prefix's bin (Homebrew's).
@@ -182,13 +207,20 @@ endif()
 configure_file(projectkey-addon.conf.in projectkey-addon.conf @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/projectkey-addon.conf" RENAME projectkey.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
 install(FILES projectkey.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/inputmethod")
-install(FILES "${MCBOPOMOFO}/Source/Data/data.txt" "${MCBOPOMOFO}/Source/Data/associated-phrases-v2.txt" DESTINATION "${DATA_DIR}")
+install(FILES "${MCBOPOMOFO}/Source/Data/data.txt" DESTINATION "${DATA_DIR}")
 install(FILES "${MCBOPOMOFO}/LICENSE.txt" RENAME McBopomofo-LICENSE.txt DESTINATION "${DATA_DIR}")
 # The emoji, and the license of their annotations (tools/emoji/build-emoji.py).
 install(FILES ../../core/data/emoji.txt ../../core/data/EMOJI-NOTICE.txt DESTINATION "${DATA_DIR}")
+# The English words typed among Zhuyin, and their license (tools/english-words/build-english-words.py).
+install(FILES ../../core/data/english-words.txt ../../core/data/SCOWL-LICENSE.txt DESTINATION "${DATA_DIR}")
 # OpenCC's table for 簡體中文, and its license.
-install(DIRECTORY ../../core/data/contributors DESTINATION "${DATA_DIR}")
-install(FILES ../../core/data/TSCharacters.txt ../../core/data/OPENCC-LICENSE.txt ../../core/data/mixed-words.txt DESTINATION "${DATA_DIR}")
+install(DIRECTORY DESTINATION "${DATA_DIR}/contributors")
+install(DIRECTORY ../../core/data/contributors DESTINATION "${DATA_DIR}" OPTIONAL)
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../core/data/contributors")
+  message("no core/data/contributors: building without the contributor list (run tools/fetch-contributors.py)")
+endif()
+install(DIRECTORY ../../core/data/mixed-words DESTINATION "${DATA_DIR}")
+install(FILES ../../core/data/TSCharacters.txt ../../core/data/OPENCC-LICENSE.txt ../../core/data/changelog.json DESTINATION "${DATA_DIR}")
 # From tools/bigram-trainer when it was run: the dictionary with the words McBopomofo
 # lacks (it replaces McBopomofo's) and the context ranking models.
 # REQUIRE_MODELS stops the build without them, as releases need them; models-version.txt is
@@ -203,8 +235,23 @@ foreach(file data.txt bigram.bin chars.bin models-version.txt)
     install(FILES "${TRAINED}/${file}" DESTINATION "${DATA_DIR}")
   endif()
 endforeach()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(LEXICON_SOURCE "${MCBOPOMOFO}/Source/Data/data.txt")
+if(EXISTS "${TRAINED}/data.txt")
+  set(LEXICON_SOURCE "${TRAINED}/data.txt")
+endif()
+set(LEXICON_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/compile-lexicon.py")
+set(FLAT_LEXICON "${CMAKE_CURRENT_BINARY_DIR}/data.txt.pklx")
+add_custom_command(OUTPUT "${FLAT_LEXICON}"
+  COMMAND Python3::Interpreter "${LEXICON_COMPILER}" "${LEXICON_SOURCE}" "${FLAT_LEXICON}"
+  DEPENDS "${LEXICON_COMPILER}" "${LEXICON_SOURCE}" VERBATIM)
+add_custom_target(flat-lexicon ALL DEPENDS "${FLAT_LEXICON}")
+add_executable(FlatLexiconTest "${CORE}/Tests/FlatLexiconTest.cpp")
+target_link_libraries(FlatLexiconTest engine)
+add_dependencies(FlatLexiconTest flat-lexicon)
+install(FILES "${FLAT_LEXICON}" DESTINATION "${DATA_DIR}")
 if(EXISTS "${TRAINED}/japanese.txt")  # optional: 日's lexicon and its notices (tools/bigram-trainer/japanese.py)
-  install(FILES "${TRAINED}/japanese.txt" "${TRAINED}/japanese-bigram.bin" "${TRAINED}/japanese-readings.tsv" "${TRAINED}/JAPANESE-NOTICE.txt" DESTINATION "${DATA_DIR}")
+  install(FILES ../../core/data/japanese-context.bin ../../core/data/japanese-sentence.bin ../../core/data/JAPANESE-SENTENCE-NOTICE.txt ../../core/data/japanese-postal.txt ../../core/data/jmnedict.tsv ../../core/data/JMNEDICT-NOTICE.txt "${TRAINED}/japanese.txt" "${TRAINED}/japanese-bigram.bin" "${TRAINED}/japanese-readings.tsv" "${TRAINED}/JAPANESE-NOTICE.txt" DESTINATION "${DATA_DIR}")
 endif()
 if(EXISTS "${TRAINED}/sentence.bin")  # optional: tools/lm-trainer
   install(FILES "${TRAINED}/sentence.bin" DESTINATION "${DATA_DIR}")

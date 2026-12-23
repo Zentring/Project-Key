@@ -8,8 +8,20 @@ import gzip, re, sys
 import opencc, openpyxl
 han = re.compile(r"^[一-鿿]{2,8}$")
 seen = set()
-for word in sorted({line.split("\t")[0] for line in open(sys.argv[2], encoding="utf-8")}):
-    print(word, "", "term", sep="\t")
+zhuyin_re = re.compile(r"^[ㄅ-ㄩˊˇˋ˙-]+$")
+terms = {}
+for raw in open(sys.argv[2], encoding="utf-8"):
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    cols = line.split("\t")
+    word = cols[0].strip()
+    reading = cols[1].strip() if len(cols) >= 3 and zhuyin_re.match(cols[1].strip()) else ""
+    if word:
+        terms.setdefault(word, set()).add(reading)
+for word in sorted(terms):
+    for reading in sorted(terms[word]):
+        print(word, reading, "term", sep="\t")
 for path in sys.argv[3:]:
     rows = openpyxl.load_workbook(path, read_only=True).worksheets[0].iter_rows(values_only=True)
     header = list(next(rows))

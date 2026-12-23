@@ -13,10 +13,10 @@ TRAINED=../../tools/bigram-trainer/.cache  # data.txt: McBopomofo's dictionary w
 command -v xcodegen >/dev/null || brew install xcodegen
 ../../tools/fetch-mcbopomofo.sh "$MCB"
 if [ -f "$TRAINED/data.txt" ]; then cp "$TRAINED/data.txt" $BUILD/data.txt; else cp "$MCB/Source/Data/data.txt" $BUILD/data.txt; fi
-cp "$MCB/Source/Data/associated-phrases-v2.txt" $BUILD/
 # XcodeGen lists what is in build/models when it generates the project.
 rm -rf $BUILD/models
 mkdir -p $BUILD/models
+cp ../../core/data/japanese-context.bin ../../core/data/japanese-sentence.bin ../../core/data/JAPANESE-SENTENCE-NOTICE.txt ../../core/data/japanese-postal.txt ../../core/data/jmnedict.tsv ../../core/data/JMNEDICT-NOTICE.txt $BUILD/models/
 # 日's lexicon, word pairs and readings (tools/bigram-trainer/japanese.py), memory-mapped as the models are.
 for model in bigram.bin chars.bin japanese.txt japanese-bigram.bin japanese-readings.tsv JAPANESE-NOTICE.txt; do
   if [ -f "$TRAINED/$model" ]; then cp "$TRAINED/$model" $BUILD/models/; fi

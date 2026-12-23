@@ -1,4 +1,6 @@
-# iOS 鍵盤
+# iOS 鍵盤（開發中）
+
+> iOS 版尚無可用版本。以下建置與安裝步驟僅供開發測試。
 
 以自訂鍵盤擴充（Keyboard Extension）實作的大千注音與拼音鍵盤（不納入整句 GPT-2 模型），外觀沿用系統鍵盤配色與深淺色切換，組字與選字邏輯位於 `../../core/engine`，`Keyboard/KeyboardViewController.mm` 負責畫面與 `UITextDocumentProxy`。
 
@@ -35,4 +37,4 @@ xcrun devicectl device install app --device <裝置 UDID> build/derived/Build/Pr
 - 剛安裝或更新後首次叫出鍵盤時，模擬器常改用系統注音鍵盤，以地球鍵切回即可。
 - 尚未於實機量測記憶體用量與冷啟動時間。
 
-完整按鍵與設定說明見 [Wiki：完整按鍵表](https://github.com/KoukeNeko/Project-Key/wiki/Keybindings) 與 [Wiki：輸入方式與組字規則](https://github.com/KoukeNeko/Project-Key/wiki/Input-Methods)。
+完整按鍵與設定說明見 [Wiki：完整按鍵表](https://koukeneko.github.io/Project-Key/wiki/keybindings.html) 與 [Wiki：輸入方式與組字規則](https://koukeneko.github.io/Project-Key/wiki/input-methods.html)。

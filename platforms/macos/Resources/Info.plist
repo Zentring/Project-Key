@@ -19,9 +19,9 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>按住右 Option 鍵說話時錄音，在這台 Mac 上轉成文字。</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.17.4</string>
+	<string>0.21.4</string>
 	<key>CFBundleVersion</key>
-	<string>30</string>
+	<string>44</string>
 	<key>ComponentInputModeDict</key>
 	<dict>
 		<key>tsInputModeListKey</key>
@@ -71,6 +71,12 @@
 	<true/>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
+	<!-- Keep the long-lived input method’s allocator from retaining empty pages between compositions. -->
+	<key>LSEnvironment</key>
+	<dict>
+		<key>MallocSpaceEfficient</key>
+		<string>1</string>
+	</dict>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSPrincipalClass</key>

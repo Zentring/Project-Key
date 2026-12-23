@@ -7,9 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "Composer.h"
-#include "MixedWords.h"
-#include "UserChoices.h"
+#include "engines/Composer.h"
+#include "model/UserChoices.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -23,7 +22,6 @@ namespace {
 struct WasmEngine {
   std::shared_ptr<ProjectKey::Lexicon> lexicon;
   std::shared_ptr<ProjectKey::UserChoices> choices;
-  std::shared_ptr<ProjectKey::MixedWords> mixed;
   std::unique_ptr<ProjectKey::Composer> composer;
   std::string lastJson;
 };
@@ -106,14 +104,13 @@ std::string SerializeState(const ProjectKey::Composer& composer) {
 
 extern "C" {
 
-PK_EXPORT int pk_init(const char* dataPath, const char* mixedWordsPath) {
+PK_EXPORT int pk_init(const char* dataPath, const char* /*mixedWordsPath*/) {
+  if (!dataPath || dataPath[0] == '\0') return 0;
   WasmEngine& eng = Engine();
   eng.lexicon = std::make_shared<ProjectKey::Lexicon>();
   eng.lexicon->loadLanguageModel(dataPath);
   if (!eng.lexicon->isDataModelLoaded()) return 0;
   eng.choices = std::make_shared<ProjectKey::UserChoices>();
-  eng.mixed = std::make_shared<ProjectKey::MixedWords>();
-  if (mixedWordsPath && mixedWordsPath[0] != '\0') eng.mixed->load(mixedWordsPath);
   eng.composer = std::make_unique<ProjectKey::Composer>(eng.lexicon);
   eng.composer->setUserChoices(eng.choices);
   return 1;

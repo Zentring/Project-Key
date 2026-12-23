@@ -10,6 +10,9 @@
 #   --app      type every row from the chat app or from the formal app. Without it each row comes from the app its
 #              `profile` column names. For an input method that picks its settings by app, run it once with each.
 #   CONDITION  primary, context, typed; all three when none is given. A finished run is skipped, a stopped one resumes.
+#              After primary, context and typed do not type a row again whose input is the same as in primary (the same
+#              keys, no text before the caret): it takes primary's output. context types 300 of its other rows first and
+#              the rest only if one of them comes out differently (PROTOCOL.md section 7.4).
 #
 # Results go to ./out (or $OUT): <condition>/NAME.tsv (the typed text), bundles/<condition>-NAME.json, the per-second
 # memory log memory/<condition>-NAME.tsv, and each process's peak in memory.tsv.
@@ -17,7 +20,7 @@
 # learning off and move its learned and custom phrases aside yourself, as PROTOCOL.md section 3a asks. Leave the keyboard,
 # mouse and window focus alone while it types. The current input source is left on the one that was tested.
 set -u
-[ $# -ge 4 ] || { sed -n '2,18p' "$0" >&2; exit 2; }
+[ $# -ge 4 ] || { sed -n '2,21p' "$0" >&2; exit 2; }
 OUT=${OUT:-$PWD/out}; mkdir -p "$OUT"
 # One input method can be typed at a time: a second copy of this script stops here.
 [ -n "${RUN_IME_LOCKED:-}" ] || RUN_IME_LOCKED=1 exec lockf -k -t 0 "$OUT/run.lock" "$0" "$@"
@@ -41,7 +44,8 @@ caffeinate -dimsu -w $$ & awake=$!
 
 for cond in "$@"; do
   set_=$SET; ctx=()
-  case $cond in primary) ;; context) ctx=(--context) ;; typed) set_=${SET%.tsv}-typed.tsv ;; *) echo "unknown condition $cond" >&2; exit 2 ;; esac
+  case $cond in primary) ;; context) ctx=(--context --probe 300) ;; typed) set_=${SET%.tsv}-typed.tsv ;; *) echo "unknown condition $cond" >&2; exit 2 ;; esac
+  [ "$cond" != primary ] && [ -f "$OUT/primary/$NAME.tsv" ] && ctx+=(--primary "$OUT/primary/$NAME.tsv")
   out=$OUT/$cond/$NAME.tsv
   [ -f "$out" ] && { say "SKIP $cond $NAME: $out exists"; continue; }
   mkdir -p "$OUT/$cond" "$OUT/memory" "$OUT/bundles"

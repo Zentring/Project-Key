@@ -4,7 +4,7 @@ Source: https://github.com/KoukeNeko/Project-Key
 
 Files: *
 Copyright: KoukeNeko
-License: MIT
+License: MITNC-1.0
 
 Files: usr/share/fcitx5/projectkey/bigram.bin usr/share/fcitx5/projectkey/chars.bin usr/share/fcitx5/projectkey/sentence.bin
 Copyright: see MODELS-NOTICE.txt
@@ -30,5 +30,33 @@ Copyright: OpenCC contributors
 License: Apache-2.0
  See usr/share/fcitx5/projectkey/OPENCC-LICENSE.txt.
 
-License: MIT
- See the LICENSE file in the source repository.
+Files: usr/share/fcitx5/projectkey/english-words.txt
+Copyright: Kevin Atkinson and the sources of SCOWL
+License: SCOWL
+ Made from SCOWL's en_US Hunspell dictionary;
+ see usr/share/fcitx5/projectkey/SCOWL-LICENSE.txt.
+
+License: MITNC-1.0
+ MIT + NO CLAUDE License. See the LICENSE file in the source repository.
+
+Files: usr/share/fcitx5/projectkey/japanese-context.bin
+Copyright: Google Inc. and dictionary contributors, see JAPANESE-NOTICE.txt
+License: BSD-3-Clause
+ See usr/share/fcitx5/projectkey/JAPANESE-NOTICE.txt for dictionary terms.
+
+Files: usr/share/fcitx5/projectkey/japanese-postal.txt
+Copyright: Japan Post Co., Ltd.
+License: Japan-Post
+ Japan Post permits redistribution of postal code data.
+ https://www.post.japanpost.jp/service/search/zipcode/download/utf-readme.html
+
+Files: usr/share/fcitx5/projectkey/jmnedict.tsv usr/share/fcitx5/projectkey/JMNEDICT-NOTICE.txt
+Copyright: Electronic Dictionary Research and Development Group
+License: CC-BY-SA-4.0
+ See usr/share/fcitx5/projectkey/JMNEDICT-NOTICE.txt.
+
+Files: usr/share/fcitx5/projectkey/japanese-sentence.bin usr/share/fcitx5/projectkey/JAPANESE-SENTENCE-NOTICE.txt
+Copyright: Project Key; trained on text by Wikipedia contributors, Aozora Bunko (public domain works),
+ Wikinews contributors and Tatoeba contributors
+License: CC-BY-SA-4.0
+ See usr/share/fcitx5/projectkey/JAPANESE-SENTENCE-NOTICE.txt.

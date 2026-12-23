@@ -26,6 +26,7 @@ struct GIF {
 @interface PKGIFCell : UICollectionViewCell
 @property(nonatomic, readonly) UIImageView *imageView;
 @property(nonatomic) NSUInteger token;  // changes on reuse, so an old load or animation stops
+@property(nonatomic, strong) NSURLSessionDataTask *task;
 @end
 
 @implementation PKGIFCell
@@ -48,6 +49,8 @@ struct GIF {
 
 - (void)prepareForReuse {
   [super prepareForReuse];
+  [_task cancel];
+  _task = nil;
   _token++;
   _imageView.image = nil;
 }
@@ -65,6 +68,7 @@ struct GIF {
   std::vector<GIF> _gifs;
   NSInteger _search;  // -1 for 熱門, else the index in Searches()
   BOOL _loaded;
+  NSUInteger _requestGen;
   NSURLSessionDataTask *_task;
 }
 
@@ -161,7 +165,11 @@ struct GIF {
 }
 
 - (void)show {
-  if (!_loaded) [self load];
+  if (!_loaded) {
+    [self load];
+  } else {
+    [_grid reloadData];
+  }
 }
 
 - (void)pickChip:(UIButton *)chip {
@@ -214,10 +222,12 @@ struct GIF {
     [query addObject:[NSURLQueryItem queryItemWithName:@"lang" value:@"zh-TW"]];
   }
   url.queryItems = query;
+  NSUInteger gen = ++_requestGen;
   __weak PKGIFPanel *weakSelf = self;
   _task = [_session dataTaskWithURL:url.URL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
     std::vector<GIF> gifs;
-    BOOL ok = !error && [(NSHTTPURLResponse *)response statusCode] == 200 && data;
+    BOOL ok = !error && [response isKindOfClass:NSHTTPURLResponse.class] &&
+              [(NSHTTPURLResponse *)response statusCode] == 200 && data;
     NSDictionary *json = ok ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSArray *items = [json isKindOfClass:NSDictionary.class] ? json[@"data"] : nil;
     if ([items isKindOfClass:NSArray.class]) {
@@ -228,7 +238,8 @@ struct GIF {
         auto link = [&](NSString *rendition) -> NSURL * {
           NSDictionary *image = images[rendition];
           NSString *string = [image isKindOfClass:NSDictionary.class] ? image[@"url"] : nil;
-          return [string isKindOfClass:NSString.class] ? [NSURL URLWithString:string] : nil;
+          NSURL *parsed = [string isKindOfClass:NSString.class] ? [NSURL URLWithString:string] : nil;
+          return (parsed && [parsed.scheme.lowercaseString isEqualToString:@"https"]) ? parsed : nil;
         };
         NSURL *preview = link(@"fixed_width_small"), *paste = link(@"downsized");
         if (preview && paste) gifs.push_back({preview, paste});
@@ -240,7 +251,7 @@ struct GIF {
     if (!ok) NSLog(@"Project Key: GIPHY failed: %@ %@", error, response);
     dispatch_async(dispatch_get_main_queue(), ^{
       PKGIFPanel *panel = weakSelf;
-      if (!panel) return;
+      if (!panel || panel->_requestGen != gen) return;
       panel->_loaded = ok;
       panel->_gifs = gifs;
       [panel->_grid reloadData];
@@ -268,21 +279,27 @@ struct GIF {
   PKGIFCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"gif" forIndexPath:indexPath];
   NSUInteger token = cell.token;
   __weak PKGIFCell *weakCell = cell;
-  [[_session dataTaskWithURL:_gifs[static_cast<size_t>(indexPath.item)].preview
+  __weak PKGIFPanel *weakPanel = self;
+  [cell.task cancel];
+  NSURLSessionDataTask *task = [_session dataTaskWithURL:_gifs[static_cast<size_t>(indexPath.item)].preview
            completionHandler:^(NSData *data, NSURLResponse *, NSError *error) {
              if (!data || error) return;
              dispatch_async(dispatch_get_main_queue(), ^{
-               if (!weakCell || weakCell.token != token) return;
+               PKGIFPanel *panel = weakPanel;
+               if (!weakCell || !panel || panel.hidden || weakCell.token != token) return;
                CGAnimateImageDataWithBlock((__bridge CFDataRef)data, nil, ^(size_t, CGImageRef image, bool *stop) {
                  PKGIFCell *shown = weakCell;
-                 if (!shown || shown.token != token || !shown.window) {
+                 PKGIFPanel *curPanel = weakPanel;
+                 if (!shown || !curPanel || curPanel.hidden || shown.token != token || !shown.window) {
                    *stop = true;
                    return;
                  }
                  shown.imageView.image = [UIImage imageWithCGImage:image];
                });
              });
-           }] resume];
+           }];
+  cell.task = task;
+  [task resume];
   return cell;
 }
 

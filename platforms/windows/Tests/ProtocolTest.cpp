@@ -7,10 +7,50 @@
 
 #include "Common/DictationKey.h"
 #include "Common/Protocol.h"
+#include "Common/ReviewRange.h"
 
 using namespace ProjectKey;
 
 int main() {
+  {
+    Protocol::Message poll{Protocol::Request::kRefine}, decoded;
+    poll.pollsRefine = true;
+    auto bytes = Protocol::WriteMessage(poll);
+    assert(Protocol::ReadMessage(bytes, decoded) && decoded.pollsRefine && !decoded.reviewable && !decoded.key.physicalKey &&
+           !decoded.place.reviewPanel);
+    bytes.pop_back();
+    Protocol::Message legacy;
+    assert(Protocol::ReadMessage(bytes, legacy) && !legacy.pollsRefine && !legacy.place.reviewPanel);
+  }
+  {
+    // Use explicit UTF-16 units even when running this test on Linux.
+    std::wstring emoji{0xd83d, 0xde00};
+    std::wstring prefix = emoji + L"城市與 GitHub ";
+    auto edit = ChangedRange(prefix + L"城市。", prefix + L"程式。");
+    assert(edit.prefix == prefix.size() && edit.suffix == 1);
+    edit = ChangedRange(L"城市", L"程式");
+    assert(!edit.prefix && !edit.suffix);
+    edit = ChangedRange(L"前文後", L"前文字後");
+    assert(edit.prefix == 2 && edit.suffix == 1);
+    edit = ChangedRange(emoji, std::wstring{0xd83d, 0xde01});
+    assert(!edit.prefix && !edit.suffix);
+    edit = ChangedRange(emoji, std::wstring{0xd840, 0xde00});
+    assert(!edit.prefix && !edit.suffix);
+  }
+  {
+    Protocol::Message commit{Protocol::Request::kKeyDown}, decoded;
+    commit.reviewable = true;
+    assert(Protocol::ReadMessage(Protocol::WriteMessage(commit), decoded) && decoded.reviewable);
+    assert(!decoded.key.physicalKey);
+    Protocol::Reply review, read;
+    review.reviewText = "😀我用 GitHub 開發這個城市";
+    review.replacement = "😀我用 GitHub 開發這個程式";
+    auto packet = Protocol::WriteReply(review);
+    assert(Protocol::ReadReply(packet, read));
+    assert(read.reviewText == review.reviewText && read.replacement == review.replacement);
+    packet.pop_back();
+    assert(!Protocol::ReadReply(packet, read));
+  }
   Protocol::Reply reply;
   reply.handled = true;
   reply.englishMode = true;
@@ -128,6 +168,13 @@ int main() {
   assert(sent.typed == "ce shi" && sent.typedCaret == 6 && sent.sentence == "測試");
   assert(Protocol::WriteReply(composing, 4).find("ce shi") == std::string::npos);
 
+  assert(sent.panelCaret() == 0 && sent.pendingZhuyin == 0);
+  composing.operations[0].composition = {"你ㄏㄠ", 3, 0, 0, 0, "你ㄏㄠ", 3, "你ㄏㄠ", 2};
+  readComposing = {};
+  assert(Protocol::ReadReply(Protocol::WriteReply(composing), readComposing));
+  const auto& inlineText = readComposing.operations[0].composition;
+  assert(inlineText.caret == 3 && inlineText.panelCaret() == 1 && inlineText.typedCaret == 3);
+
   // Dictation's bars and label.
   Protocol::Reply dictating;
   Protocol::Operation dictation;
@@ -146,6 +193,20 @@ int main() {
   assert(Protocol::ReadMessage(bytes, readMessage) && readMessage.type == Protocol::Request::kShift && readMessage.context == "abc");
   // A text service from before the wheel (1 byte less) gets no kScrolled.
   assert(readMessage.refines && !readMessage.place.scrolls);
+  // #73: a kShift says which Shift it is from; one without (an older text service's) may be either.
+  assert(Protocol::ShiftSide(readMessage.key) == ShiftKey::kEither);
+  Protocol::Message rightShift{Protocol::Request::kShift, {}, true};
+  rightShift.key.physicalKey = Protocol::kRightShiftCode;
+  Protocol::Message readRightShift;
+  assert(Protocol::ReadMessage(Protocol::WriteMessage(rightShift), readRightShift) && Protocol::ShiftSide(readRightShift.key) == ShiftKey::kRight);
+  Protocol::Message preview{Protocol::Request::kPlace}, decoded;
+  preview.place.reviewPanel = Protocol::NextReviewPanel(0);
+  assert(Protocol::ReadMessage(Protocol::WriteMessage(preview), decoded));
+  auto previewClick = Protocol::ClickParam(1, decoded.place.reviewPanel);
+  assert((previewClick & 0xff) == 1 && (previewClick >> 8) == preview.place.reviewPanel);
+  assert((previewClick >> 8) != Protocol::NextReviewPanel(preview.place.reviewPanel));
+  assert(Protocol::NextReviewPanel(0xffffff) == 1 && Protocol::ClickParam(1, 0) == 1);
+
   Protocol::Message scrolls{Protocol::Request::kPlace};
   scrolls.place.scrolls = true;
   Protocol::Message readScrolls;

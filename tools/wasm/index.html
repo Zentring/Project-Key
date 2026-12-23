@@ -225,7 +225,7 @@
       const typeKey = mod.cwrap("pk_type_key", "number", ["number"]);
       const choose = mod.cwrap("pk_choose_segment", "number", ["number", "string"]);
       const state = mod.cwrap("pk_state_json", "string", []);
-      if (!init("/data.txt", "/mixed-words.txt")) return setupDemoFallback();
+      if (!init("/data.txt", "/mixed-words")) return setupDemoFallback();
       pk = { reset, typeKey, choose, state };
       badgeEl.textContent = "WASM 引擎就緒";
       modeInfoEl.textContent = "已載入本機 WebAssembly C++ 引擎";

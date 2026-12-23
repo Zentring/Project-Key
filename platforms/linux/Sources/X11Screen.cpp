@@ -103,6 +103,7 @@ class X11Screen final : public Screen {
   }
   std::unique_ptr<Window> createWindow(std::function<void()> exposed, std::function<void()> moved) override;
   fcitx::Rect caret(const fcitx::InputContext&, const fcitx::Rect& anchor) const override { return anchor; }
+  bool repeatsOldCaret() const override { return true; }
   // shortcut: the whole X screen is the work area, so a panel can overlap a dock or straddle monitors; use RandR and _NET_WORKAREA if that shows.
   int width() const override { return screen_->width_in_pixels; }
   int height() const override { return screen_->height_in_pixels; }
@@ -207,30 +208,41 @@ std::unique_ptr<Window> X11Screen::createWindow(std::function<void()> exposed, s
 void X11Screen::sync() {
   while (xcb_generic_event_t* event = xcb_poll_for_event(connection_)) {
     uint8_t type = event->response_type & ~0x80;
+    auto windows = windows_;
     if (type == XCB_EXPOSE) {
       xcb_window_t id = reinterpret_cast<xcb_expose_event_t*>(event)->window;
-      for (X11Window* window : windows_) {
-        if (window->id_ == id) window->exposed_();
+      for (X11Window* window : windows) {
+        if (window->id_ == id) {
+          window->exposed_();
+          break;
+        }
       }
     } else if (type == XCB_BUTTON_RELEASE) {
       auto* button = reinterpret_cast<xcb_button_release_event_t*>(event);
-      for (X11Window* window : windows_) {
+      for (X11Window* window : windows) {
         if (window->id_ != button->event) continue;
         if (button->detail == XCB_BUTTON_INDEX_1 && window->clicked) window->clicked(button->event_x, button->event_y);
         // The wheel is buttons 4 (up) and 5 (down), one press and release a notch.
-        if ((button->detail == XCB_BUTTON_INDEX_4 || button->detail == XCB_BUTTON_INDEX_5) && window->scrolled) {
+        else if ((button->detail == XCB_BUTTON_INDEX_4 || button->detail == XCB_BUTTON_INDEX_5) && window->scrolled) {
           window->scrolled(button->detail == XCB_BUTTON_INDEX_5 ? 1 : -1);
         }
+        break;
       }
     } else if (type == XCB_MOTION_NOTIFY) {
       auto* motion = reinterpret_cast<xcb_motion_notify_event_t*>(event);
-      for (X11Window* window : windows_) {
-        if (window->id_ == motion->event && window->moved) window->moved(motion->event_x, motion->event_y);
+      for (X11Window* window : windows) {
+        if (window->id_ == motion->event && window->moved) {
+          window->moved(motion->event_x, motion->event_y);
+          break;
+        }
       }
     } else if (type == XCB_LEAVE_NOTIFY) {
       auto* leave = reinterpret_cast<xcb_leave_notify_event_t*>(event);
-      for (X11Window* window : windows_) {
-        if (window->id_ == leave->event && window->moved) window->moved(-1, -1);
+      for (X11Window* window : windows) {
+        if (window->id_ == leave->event && window->moved) {
+          window->moved(-1, -1);
+          break;
+        }
       }
     }
     free(event);

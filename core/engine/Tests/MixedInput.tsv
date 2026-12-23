@@ -1,6 +1,14 @@
 # Zhuyin (大千) typed as Taiwan mixes English in, for ControllerTest (#40): the keys, with Shift for a
-# capital and | where typing goes on in Zhuyin after the pick; the word offered; what is sent. A word
-# with no Latin letter or digit is the Zhuyin the keys spell, which an English offer must not displace.
+# capital and | where typing goes on in Zhuyin after a pick; the words offered, | between picks; what is
+# sent. A word with no Latin letter or digit is the Zhuyin the keys spell, which an English offer must not
+# displace.
+ji3m/4github|ej/ n m/4gitlab|ej03xu35j0 04	GitHub|GitLab	我用GitHub公司用GitLab管理專案
+5j3ru 5j; debian|u,35j; fcitx5	Debian|Fcitx5	主機裝Debian也裝Fcitx5
+5. ai4fm4t brunch|d04netflix|5jo rm4	brunch|Netflix	週末去吃brunch看Netflix追劇
+5k4ek7bug|cp3s06vu. vu0 fm4google|t86u vu84	bug|google	這個bug很難修先去google查一下
+283d9 line|d04vmp4vu6u,3d04email	LINE|email	打開LINE看訊息也看email
+rup wu0 g;4github|d045j0 04m/4vscode|vu,3report	GitHub|VS Code|report	今天上GitHub看專案用VS Code寫report
+5k4w96iphone|2k7Cp56|cp3el 	iPhone|CP值	這台iPhone的CP值很高
 ji3m/4github	GitHub	我用GitHub
 rup wu0 g;4github|d045j0 04	GitHub	今天上GitHub看專案
 github|cp3cl3m/4	GitHub	GitHub很好用
@@ -518,3 +526,16 @@ xl3g ru;3ru,3cp3fu/ tj3	很清楚	老師講解很清楚
 284ru8 ej/ yji42. cp3bp45p 	認真	大家工作都很認真
 5k41p3gj zo t;6cl3d04	好看	這本書非常好看
 w96j0 j;3xj4cp3z; 1u04	方便	台灣網路很方便
+# #58: tech abbreviations, product names, and C-row words inside multi-word English phrases
+ji3m/4ctrl|zj454	Ctrl	我用Ctrl複製
+vu. e93navbar|u;4g4	navbar	修改navbar樣式
+ji3m/4vpn|xu06g;4ej/ n 	VPN	我用VPN連上公司
+ji3m/4canva|54yji4ru031l4	Canva	我用Canva製作簡報
+e/ vup jira|5j;4w94	Jira	更新Jira狀態
+1o4zp42l4icloud	iCloud	備份到iCloud
+z8 1j4hotfix|1031p3	hotfix	發布hotfix版本
+e/ vup changelog	changelog	更新changelog
+open json	open JSON	open JSON
+fix ui bug	fix UI bug	fix UI bug
+run vm	run VM	run VM
+press ctrl	press Ctrl	press Ctrl

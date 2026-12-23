@@ -2,7 +2,7 @@
 // Reading Prior, 64-char Recurrence, Tone-3 Sandhi, Learn Guard, Sentence-Level Doubtful,
 // PKSM0002 INT8 SentenceModel, UserChoices (decay/anti-pollution/new-word/forget/dictation),
 // MixedWords, Privacy Gate & DiagLog, Context-Aware iOS KeyOdds, and WASM C-ABI Bridge.
-// Usage: UpgradesTest <data.txt> <mixed-words.txt>
+// Usage: UpgradesTest <data.txt> <mixed-words>
 #undef NDEBUG
 #include "TestDirectory.h"
 #include <algorithm>
@@ -18,11 +18,11 @@
 #include <string>
 #include <vector>
 
-#include "Composer.h"
-#include "Controller.h"
+#include "engines/Composer.h"
+#include "controller/Controller.h"
 #include "KeyOdds.h"
-#include "MixedWords.h"
-#include "UserChoices.h"
+#include "model/MixedWords.h"
+#include "model/UserChoices.h"
 #include "../../platforms/macos/Sources/DiagLog.h"
 
 extern "C" {
@@ -75,10 +75,12 @@ class MockClient : public ProjectKey::Client {
  public:
   std::string inserted;
   std::string beforeCaret;
+  std::string sentence;
+  ProjectKey::PanelContent panel;
   int beeps = 0;
   void insertText(const std::string& text) override { inserted += text; }
-  void setComposition(const ProjectKey::Composition&) override {}
-  void showPanel(const ProjectKey::PanelContent&) override {}
+  void setComposition(const ProjectKey::Composition& composition) override { sentence = composition.sentence; }
+  void showPanel(const ProjectKey::PanelContent& content) override { panel = content; }
   void hidePanel() override {}
   void showIndicator(const std::string&) override {}
   void beep() override { beeps++; }
@@ -338,14 +340,15 @@ void TestPksmV2AndLearnGuard(std::shared_ptr<Lexicon> lm) {
   assert(sFp16[0] > sFp16[1] + 2.0 && sInt8[0] > sInt8[1] + 2.0);
   assert(std::abs(sFp16[0] - sInt8[0]) < 0.2 && std::abs(sFp16[1] - sInt8[1]) < 0.2);
 
-  // Non-multiple dimensions (embd=40, vocab=23, layers=2) + a batch of 37 positions (runs of 32 and 5) against scalar GPT-2 reference.
-  {
+  // Compare two layers and 37 positions (runs of 32 and 5) with scalar GPT-2.
+  // At width 136 even four workers get full 32-column strips plus a tail.
+  for (uint32_t oEmbd : {40u, 136u}) {
     const std::vector<std::string> oddChars = {
         "候", "選", "字", "自", "今", "天", "好", "日", "一",
         "二", "三", "四", "五", "六", "七", "八", "九", "十",
     };
     const uint32_t oVocab = 5 + static_cast<uint32_t>(oddChars.size());  // 23 (non-multiple of 8/16)
-    const uint32_t oLayers = 2, oHeads = 2, oEmbd = 40, oContext = 32;   // embd=40, 3*40=120
+    const uint32_t oLayers = 2, oHeads = 2, oContext = 32;
     std::vector<uint32_t> oCps(5, 0);
     for (const std::string& ch : oddChars) oCps.push_back(ProjectKey::CharModel::CodePoints(ch)[0]);
 
@@ -732,6 +735,77 @@ void TestMixedWordsAndControllerPrivacy(std::shared_ptr<Lexicon> lm, const std::
   std::printf("  [ok] MixedWords, Controller Privacy Gate & DiagLog\n");
 }
 
+void TestChoosingKeepsDeferredRerank(std::shared_ptr<Lexicon> lm) {
+  constexpr int kHanyuPinyinLayout = 5;
+  const std::string walked = "候選字", reranked = "候選自";
+  std::string modelPath = TempPath("UpgradesTest-choosing-rerank.bin");
+  WriteSentenceModelV2(modelPath, {"候", "選", "字", "自"}, "自");
+  auto model = std::make_shared<SentenceModel>();
+  assert(model->load(modelPath));
+  MemorySettings settings;
+  settings.set(Setting::kKeyboardLayout, kHanyuPinyinLayout);
+  Environment env;
+  env.lm = lm;
+  env.sentences = model;
+  env.settings = &settings;
+  env.userModel = ProjectKey::NewUserModel();
+  MockClient client;
+  Controller controller(env, client);
+  controller.setDeferredRerank(true);
+  for (char letter : std::string("houxuanzi")) {
+    KeyEvent event;
+    event.characters = std::string(1, letter);
+    controller.handleKey(event);
+  }
+  auto press = [&](Key key) {
+    KeyEvent event;
+    event.key = key;
+    assert(controller.handleKey(event));
+  };
+  assert(client.sentence == walked);
+  // Moving the cursor closes the open syllable, so Down walks the sentence again.
+  press(Key::kLeft);
+  press(Key::kEnd);
+  controller.refine();
+  assert(client.sentence == reranked);
+  press(Key::kDown);
+  assert(client.sentence == reranked);
+  std::remove(modelPath.c_str());
+  std::printf("  [ok] Choosing keeps the deferred rerank\n");
+}
+
+void TestTypingRowClickTakesShownWord(std::shared_ptr<Lexicon> lm) {
+  const std::string walked = "候選字", shownWord = walked;
+  std::string modelPath = TempPath("UpgradesTest-click-rerank.bin");
+  WriteSentenceModelV2(modelPath, {"候", "選", "字", "自"}, "自");
+  auto model = std::make_shared<SentenceModel>();
+  assert(model->load(modelPath));
+  MemorySettings settings;
+  settings.set(Setting::kTypingCandidates, 1);
+  Environment env;
+  env.lm = lm;
+  env.sentences = model;
+  env.settings = &settings;
+  env.userModel = ProjectKey::NewUserModel();
+  MockClient client;
+  Controller controller(env, client);
+  controller.setDeferredRerank(true);
+  for (char key : std::string("c.4vm03y4")) {
+    KeyEvent event;
+    event.characters = std::string(1, key);
+    controller.handleKey(event);
+  }
+  // A click can arrive before the front end asks for the refinement, on the row drawn without it.
+  assert(client.sentence == walked);
+  assert(!client.panel.rows.empty() && !client.panel.rows[0].empty() && client.panel.rows[0][0] == shownWord);
+  controller.clickCandidate(0, 0);
+  // A shorter word would look the same until the rest of the sentence is reranked.
+  controller.refine();
+  assert(client.sentence == walked);
+  std::remove(modelPath.c_str());
+  std::printf("  [ok] A click on the typing row takes the word shown\n");
+}
+
 void TestContextAwareKeyOdds(std::shared_ptr<Lexicon> lm) {
   std::string charsPath = TempPath("UpgradesTest-keyodds-chars.bin");
   auto code = [](const char* utf8) { return static_cast<uint64_t>(ProjectKey::CharModel::CodePoints(utf8)[0]); };
@@ -769,7 +843,7 @@ void TestWasmBridge(const std::string& dataPath, const std::string& mixedPath) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::fprintf(stderr, "usage: %s <data.txt> <mixed-words.txt>\n", argv[0]);
+    std::fprintf(stderr, "usage: %s <data.txt> <mixed-words>\n", argv[0]);
     return 2;
   }
   auto lm = std::make_shared<Lexicon>();
@@ -782,8 +856,10 @@ int main(int argc, char** argv) {
   TestPksmV2AndLearnGuard(lm);
   TestUserChoicesAndDictationFlywheel(lm);
   TestMixedWordsAndControllerPrivacy(lm, argv[2]);
+  TestChoosingKeepsDeferredRerank(lm);
+  TestTypingRowClickTakesShownWord(lm);
   TestContextAwareKeyOdds(lm);
   TestWasmBridge(argv[1], argv[2]);
-  std::printf("UpgradesTest passed (all 7 suites)!\n");
+  std::printf("UpgradesTest passed (all 9 suites)!\n");
   return 0;
 }

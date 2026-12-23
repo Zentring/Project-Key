@@ -5,7 +5,8 @@
 #include <cstdint>
 #include <memory>
 
-#include "PanelMetrics.h"
+#include "Common/Process.h"
+#include "common/PanelMetrics.h"
 
 namespace ProjectKey {
 
@@ -44,14 +45,37 @@ std::wstring ProcessImage(DWORD processId) {
   return result;
 }
 
-bool LaunchSettings(const std::wstring& directory) {
-  std::wstring path = directory + kSettingsExe;
-  std::wstring command = L"\"" + path + L"\"";
-  STARTUPINFOW startup{sizeof(startup)};
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) return false;
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
+bool InAppContainer() {
+  static const bool result = [] {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD isAppContainer = 0, size = sizeof(isAppContainer);
+    bool ok = GetTokenInformation(token, TokenIsAppContainer, &isAppContainer, size, &size) && isAppContainer != 0;
+    CloseHandle(token);
+    return ok;
+  }();
+  return result;
+}
+
+int InterfaceLanguageIndex() {
+  DWORD value = 0, size = sizeof(value);
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\ProjectKey", L"InterfaceLanguage", RRF_RT_REG_DWORD,
+                   nullptr, &value, &size) == ERROR_SUCCESS && value >= 1 && value <= 4)
+    return static_cast<int>(value - 1);
+  LANGID id = GetUserDefaultUILanguage();
+  if (PRIMARYLANGID(id) == LANG_JAPANESE) return 3;
+  if (PRIMARYLANGID(id) != LANG_CHINESE) return 2;
+  return SUBLANGID(id) == SUBLANG_CHINESE_SIMPLIFIED || SUBLANGID(id) == SUBLANG_CHINESE_SINGAPORE;
+}
+
+
+bool LaunchSettings(const std::wstring& directory, const wchar_t* option) {
+  // On the secure desktop the caller is SYSTEM, and so would the settings window and all it opens be.
+  if (UserSid() == kLocalSystemSid) return false;
+  std::wstring path = directory + SettingsExe();
+  HANDLE process = LaunchUnpackaged(path.c_str(), L"\"" + path + L"\"" + option);
+  if (!process) return false;
+  CloseHandle(process);
   return true;
 }
 

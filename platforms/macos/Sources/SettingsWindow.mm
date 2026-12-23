@@ -1,17 +1,19 @@
+#include <pwd.h>
+#include <unistd.h>
 #import "SettingsWindow.h"
+#import "Updater/Client.h"
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <UserNotifications/UserNotifications.h>
 
-#import "ProjectKey-Swift.h"
-#include "TypingStats.h"
+#include "common/LearningFile.h"
+#include "common/InterfaceMessages.h"
+#include "common/Settings.h"
+#include "common/SettingsSearch.h"
 
-NSData *PKTypingReport(NSInteger shape, NSInteger legends) {
-  NSURL *file = [PKSupportDirectory() URLByAppendingPathComponent:@"typing-stats.txt"];
-  ProjectKey::TypingStats stats(file.path.UTF8String);
-  if (!stats.saved()) return nil;
-  auto json = stats.report(static_cast<int>(shape), static_cast<int>(legends));
-  return [NSData dataWithBytes:json.data() length:json.size()];
+void PKCheckRelease(void (^completion)(NSString *, NSString *, NSNumber *)) {
+  PKProbe(completion);
 }
 
 NSString *const PKProofPreviewKey = @"ProofPreview";
@@ -22,14 +24,15 @@ NSString *const PKFuzzySoundsKey = @"FuzzySounds";
 NSString *const PKEmojiListKey = @"EmojiList";
 NSString *const PKEmojiKeyCodeKey = @"EmojiKeyCode";
 NSString *const PKEmojiModifiersKey = @"EmojiModifiers";
-NSString *const PKAssociatedPhrasesKey = @"AssociatedPhrases";
 NSString *const PKRememberChoicesKey = @"RememberChoices";
 NSString *const PKEnglishModeKey = @"EnglishMode";
 NSString *const PKShiftToggleKey = @"ShiftToggle";
+NSString *const PKShiftSideKey = @"ShiftSide";
 NSString *const PKFullWidthToggleKey = @"FullWidthToggle";
 NSString *const PKModePerAppKey = @"ModePerApp";
 NSString *const PKShowModeOnFocusKey = @"ShowModeOnFocus";
 NSString *const PKShowWidthFillKey = @"ShowWidthFill";
+NSString *const PKShowModeBadgeKey = @"ShowModeBadge";
 NSString *const PKCapsLockToggleKey = @"CapsLockToggle";
 NSString *const PKJapaneseKey = @"Japanese";
 NSString *const PKEnglishToZhuyinKey = @"EnglishToZhuyin";
@@ -42,16 +45,23 @@ NSString *const PKSimplifiedKeyCodeKey = @"SimplifiedKeyCode";
 NSString *const PKSimplifiedModifiersKey = @"SimplifiedModifiers";
 NSString *const PKSimplifiedKeyboardLayoutKey = @"SimplifiedKeyboardLayout";
 NSString *const PKDictationKey = @"Dictation";
+NSString *const PKMicrophoneKey = @"Microphone";
 NSString *const PKDictationKeyCodeKey = @"DictationKeyCode";
 NSString *const PKDictationModifiersKey = @"DictationModifiers";
-NSString *const PKSpeechModelKey = @"SpeechModel";
+NSString *const PKAutomaticSpeechKey = @"AutomaticSpeech";
+NSString *const PKSpeechChineseKey = @"SpeechChinese";
+NSString *const PKSpeechEnglishKey = @"SpeechEnglish";
+NSString *const PKSpeechJapaneseKey = @"SpeechJapanese";
 NSString *const PKCheckForUpdatesKey = @"CheckForUpdates";
 NSString *const PKCandidatePositionKey = @"CandidatePosition";
 NSString *const PKNextDoubtfulKey = @"NextDoubtful";
+NSString *const PKSelectionKeysKey = @"SelectionKeys";
+NSString *const PKCustomSelectionKeysKey = @"CustomSelectionKeys";
 NSString *const PKKeypadPicksKey = @"KeypadPicks";
 NSString *const PKWheelScrollKey = @"WheelScroll";
 NSString *const PKSpaceActionKey = @"SpaceAction";
 NSString *const PKReturnActionKey = @"ReturnAction";
+NSString *const PKAddWordCursorKey = @"AddWordCursor";
 NSString *const PKGridColumnsKey = @"GridColumns";
 NSString *const PKRowWidthKey = @"RowWidth";
 NSString *const PKTypingStatsKey = @"TypingStats";
@@ -60,18 +70,31 @@ NSString *const PKTypingCandidatesKey = @"TypingCandidates";
 NSString *const PKDigitPicksKey = @"DigitPicks";
 NSString *const PKJucheKey = @"Juche";
 NSString *const PKEnglishPhraseFirstKey = @"EnglishPhraseFirst";
+NSString *const PKTabSwitchesModeKey = @"TabSwitchesMode";
+NSString *const PKMixedInputKey = @"MixedInput";
+NSString *const PKCjkSpacingKey = @"CjkSpacing";
+NSString *const PKControlPunctuationKey = @"ControlPunctuation";
+NSString *const PKHalfWidthPunctuationKey = @"HalfWidthPunctuation";
+NSString *const PKBackslashKeyKey = @"BackslashKey";
 NSString *const PKCompositionLimitKey = @"CompositionLimit";
+NSString *const PKShuangpinKeysKey = @"ShuangpinKeys";
 NSString *const PKBoBanKey = @"BoBan";
 NSString *const PKVerticalKey = @"Vertical";
 NSString *const PKInputWindowKey = @"InputWindow";
 NSString *const PKKeyboardLayoutKey = @"KeyboardLayout";
 NSString *const PKInputMethodBundleID = @"org.projectkey.inputmethod.ProjectKey";
+NSString *const PKSettingsAppBundleID = @"org.projectkey.Settings";
 NSString *const PKClearChoicesNotification = @"org.projectkey.inputmethod.ProjectKey.ClearChoices";
+NSString *const PKStorageReadyNotification = @"org.projectkey.inputmethod.ProjectKey.StorageReady";
 NSString *const PKReloadModelsNotification = @"org.projectkey.inputmethod.ProjectKey.ReloadModels";
 NSString *const PKSyncTabInterceptNotification = @"org.projectkey.inputmethod.ProjectKey.SyncTabIntercept";
 NSString *const PKQueryTabPermissionNotification = @"org.projectkey.inputmethod.ProjectKey.QueryTabPermission";
 NSString *const PKRequestTabPermissionNotification = @"org.projectkey.inputmethod.ProjectKey.RequestTabPermission";
 NSString *const PKTabPermissionStatusNotification = @"org.projectkey.inputmethod.ProjectKey.TabPermissionStatus";
+NSString *const PKQueryMicrophonesNotification = @"org.projectkey.inputmethod.ProjectKey.QueryMicrophones";
+NSString *const PKMicrophonesNotification = @"org.projectkey.inputmethod.ProjectKey.Microphones";
+NSString *const PKOpenSettingsNotification = @"org.projectkey.inputmethod.ProjectKey.OpenSettings";
+NSString *const PKOpenWelcomeNotification = @"org.projectkey.inputmethod.ProjectKey.OpenWelcome";
 
 // The settings app is the bundled process that is not the input method; the tests have no bundle.
 static BOOL InSettingsApp(void) {
@@ -79,53 +102,292 @@ static BOOL InSettingsApp(void) {
   return identifier && ![identifier isEqualToString:PKInputMethodBundleID];
 }
 
+static NSString *const PKSettingsDomain = @"org.projectkey.SharedSettings";
+
 NSUserDefaults *PKDefaults(void) {
   static NSUserDefaults *defaults;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    defaults = InSettingsApp() ? [[NSUserDefaults alloc] initWithSuiteName:PKInputMethodBundleID] : NSUserDefaults.standardUserDefaults;
+    if (!NSBundle.mainBundle.bundleIdentifier) {
+      defaults = NSUserDefaults.standardUserDefaults;
+      return;
+    }
+    defaults = [[NSUserDefaults alloc] initWithSuiteName:PKSettingsDomain];
+    // Only the input method can read its previous container's defaults.
+    if (!InSettingsApp() && ![defaults boolForKey:@"MigratedInputMethodDefaults"]) {
+      NSDictionary *old = [NSUserDefaults.standardUserDefaults persistentDomainForName:PKInputMethodBundleID];
+      NSDictionary *existing = [defaults persistentDomainForName:PKSettingsDomain];
+      for (NSString *key in old) {
+        if (!existing[key]) [defaults setObject:old[key] forKey:key];
+      }
+      [defaults setBool:YES forKey:@"MigratedInputMethodDefaults"];
+    }
   });
   return defaults;
 }
 
 NSBundle *PKInputMethodBundle(void) {
   if (!InSettingsApp()) return NSBundle.mainBundle;
-  // Where install.sh and the Homebrew cask put it.
-  NSString *installed = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Input Methods/ProjectKey.app"];
-  return [NSBundle bundleWithPath:installed];
+  // When launched from ProjectKey.app/Contents/Helpers/Project Key 設定.app, use the enclosing bundle.
+  NSURL *parent = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
+  if ([parent.lastPathComponent isEqualToString:@"Helpers"]) {
+    NSURL *contents = parent.URLByDeletingLastPathComponent;
+    if ([contents.lastPathComponent isEqualToString:@"Contents"]) {
+      NSBundle *enclosing = [NSBundle bundleWithURL:contents.URLByDeletingLastPathComponent];
+      if ([enclosing.bundleIdentifier isEqualToString:PKInputMethodBundleID]) return enclosing;
+    }
+  }
+  // Where install.sh, package.sh and the Homebrew cask put it.
+  NSString *installed = [PKAccountHome() stringByAppendingPathComponent:@"Library/Input Methods/ProjectKey.app"];
+  if (NSBundle *bundle = [NSBundle bundleWithPath:installed]) return bundle;
+  return [NSBundle bundleWithPath:@"/Library/Input Methods/ProjectKey.app"];
+}
+
+NSString *PKAccountHome(void) {
+  struct passwd entry, *result = nullptr;
+  char buffer[16384];
+  if (getpwuid_r(getuid(), &entry, buffer, sizeof(buffer), &result) == 0 && result) return @(entry.pw_dir);
+  return NSHomeDirectory();
 }
 
 NSURL *PKSupportDirectory(void) {
   if (const char *overrideDir = getenv("PROJECTKEY_DATA_DIR"); overrideDir && overrideDir[0] != '\0') {
     return [NSURL fileURLWithPath:@(overrideDir) isDirectory:YES];
   }
-  NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *support = [NSURL fileURLWithPath:[PKAccountHome() stringByAppendingPathComponent:@"Library/Application Support"] isDirectory:YES];
   return [support URLByAppendingPathComponent:@"ProjectKey" isDirectory:YES];
 }
 
-// Opens one of the user's word files in their text editor, made first with `header` when missing;
-// the next composition after a save reads it. The tests have no bundle and must not touch the user's files.
-static void EditUserFile(NSString *name, NSString *header) {
-  if (!NSBundle.mainBundle.bundleIdentifier) return;
-  NSString *path = [PKSupportDirectory() URLByAppendingPathComponent:name].path;
-  NSFileManager *files = NSFileManager.defaultManager;
-  if (![files fileExistsAtPath:path]) {
-    [files createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    NSError *error = nil;
-    if (![header writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
-      NSLog(@"Project Key: cannot create %@: %@", path, error);
-      return;
-    }
+extern "C" intptr_t PKTransformStorage(int32_t, const uint8_t*, intptr_t, uint8_t*);
+
+static NSString *StorageText(const char *key) {
+  NSInteger index = [NSUserDefaults.standardUserDefaults integerForKey:@"InterfaceLanguage"];
+  if (index < 1 || index > 4) {
+    NSString *language = NSLocale.preferredLanguages.firstObject;
+    index = [language hasPrefix:@"ja"] ? 4 : [language hasPrefix:@"zh-Hans"] ? 2 : [language hasPrefix:@"zh"] ? 1 : 3;
   }
-  [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+  return [NSString stringWithUTF8String:Interface::Translate(key, static_cast<int>(index - 1))];
+}
+
+void PKEnableStorage(void) {
+  using namespace ProjectKey::LearningFile;
+  codec = [](bool encrypt, std::string_view input, std::string& output) {
+    std::string buffer(input.size() + 28, '\0');
+    auto n = PKTransformStorage(encrypt, reinterpret_cast<const uint8_t*>(input.data()), input.size(),
+                                reinterpret_cast<uint8_t*>(buffer.data()));
+    if (n < 0 || static_cast<size_t>(n) > buffer.size()) return false;
+    buffer.resize(n);
+    output.swap(buffer);
+    return true;
+  };
+  notifyFailure = [](const std::string&, const char *reason) {
+    if (PKStorageUnavailable()) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      static NSDate *next;
+      if (next.timeIntervalSinceNow > 0) return;
+      next = [NSDate dateWithTimeIntervalSinceNow:300];
+      if (!NSBundle.mainBundle.bundleIdentifier) return;  // UNUserNotificationCenter throws outside an app bundle
+      UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+      content.title = @"Project Key";
+      content.body = StorageText(reason);
+      UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+      [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError *) {
+        if (granted) [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"storage" content:content trigger:nil]
+                              withCompletionHandler:nil];
+      }];
+    });
+  };
+}
+
+extern "C" bool PKPrepareStorage(bool interactive, bool create);
+
+// A missing key for existing ciphertext must be recovered, never replaced.
+static bool CanCreateStorageKey(const std::filesystem::path& folder) {
+  using namespace ProjectKey::LearningFile;
+  for (auto name : kLearningFiles) {
+    std::error_code error;
+    auto path = folder / name;
+    if (!std::filesystem::exists(path, error) && !error) continue;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    char header[sizeof(kHeader) - 1];
+    file.read(header, sizeof(header));
+    if (file.bad() || std::string_view(header, file.gcount()).starts_with("PK-AESGCM-")) return false;
+  }
+  return true;
+}
+
+void PKRequestStorage(BOOL interactive, void (^completion)(BOOL)) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    BOOL ready = PKPrepareStorage(interactive, CanCreateStorageKey(PKSupportDirectory().fileSystemRepresentation));
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (ready) ProjectKey::LearningFile::Migrate(PKSupportDirectory().fileSystemRepresentation);
+      [NSNotificationCenter.defaultCenter postNotificationName:@"PKStorageFinished" object:nil];
+      completion(ready);
+    });
+  });
+}
+
+static const NSEventModifierFlags kEditShortcutModifierMask =
+    NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
+
+static BOOL MenuHasAction(NSMenu *menu, SEL action) {
+  for (NSMenuItem *item in menu.itemArray) {
+    if (item.action == action) return YES;
+    if (item.hasSubmenu && MenuHasAction(item.submenu, action)) return YES;
+  }
+  return NO;
+}
+
+static NSMenuItem *AddLocalizedMenuItem(NSMenu *menu, NSString *titleKey, SEL action, NSString *keyEquivalent,
+                                        NSEventModifierFlags modifiers) {
+  NSMenuItem *item = [menu addItemWithTitle:@"" action:action keyEquivalent:keyEquivalent];
+  item.keyEquivalentModifierMask = modifiers;
+  item.representedObject = titleKey;
+  return item;
+}
+
+NSMenu *PKCreateSettingsMainMenu(void) {
+  NSMenu *mainMenu = [[NSMenu alloc] init];
+
+  NSMenu *appMenu = [[NSMenu alloc] init];
+  AddLocalizedMenuItem(appMenu, @"關閉視窗", @selector(performClose:), @"w", NSEventModifierFlagCommand);
+  AddLocalizedMenuItem(appMenu, @"結束 Project Key 設定", @selector(terminate:), @"q", NSEventModifierFlagCommand);
+  NSMenuItem *appItem = [[NSMenuItem alloc] init];
+  appItem.submenu = appMenu;
+  [mainMenu addItem:appItem];
+
+  NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@""];
+  AddLocalizedMenuItem(editMenu, @"還原", @selector(undo:), @"z", NSEventModifierFlagCommand);
+  AddLocalizedMenuItem(editMenu, @"重做", @selector(redo:), @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift);
+  [editMenu addItem:NSMenuItem.separatorItem];
+  AddLocalizedMenuItem(editMenu, @"剪下", @selector(cut:), @"x", NSEventModifierFlagCommand);
+  AddLocalizedMenuItem(editMenu, @"拷貝", @selector(copy:), @"c", NSEventModifierFlagCommand);
+  AddLocalizedMenuItem(editMenu, @"貼上", @selector(paste:), @"v", NSEventModifierFlagCommand);
+  [editMenu addItem:NSMenuItem.separatorItem];
+  AddLocalizedMenuItem(editMenu, @"全選", @selector(selectAll:), @"a", NSEventModifierFlagCommand);
+  NSMenuItem *editItem = [[NSMenuItem alloc] init];
+  editItem.representedObject = @"編輯";
+  editItem.submenu = editMenu;
+  [mainMenu addItem:editItem];
+
+  return mainMenu;
+}
+
+void PKUpdateSettingsMainMenuTitles(NSMenu *mainMenu, NSString * (^localize)(NSString *)) {
+  if (!mainMenu || !localize) return;
+  for (NSMenuItem *item in mainMenu.itemArray) {
+    if ([item.representedObject isKindOfClass:NSString.class]) {
+      NSString *title = localize(item.representedObject);
+      item.title = title;
+      if (item.hasSubmenu) item.submenu.title = title;
+    }
+    if (item.hasSubmenu) PKUpdateSettingsMainMenuTitles(item.submenu, localize);
+  }
+}
+
+@implementation PKPlainTextView
+
+- (SEL)editActionForEvent:(NSEvent *)event {
+  NSEventModifierFlags modifiers = event.modifierFlags & kEditShortcutModifierMask;
+  // Use `characters` rather than `charactersIgnoringModifiers`: on non-Latin layouts (e.g. Zhuyin,
+  // Russian) and Dvorak-QWERTY ⌘, macOS maps Command shortcuts onto `characters` while
+  // `charactersIgnoringModifiers` retains the unmodified layout glyph (e.g. ㄒ or k).
+  NSString *key = event.characters.lowercaseString;
+  if (modifiers == NSEventModifierFlagCommand) {
+    if ([key isEqualToString:@"x"]) return @selector(cut:);
+    if ([key isEqualToString:@"c"]) return @selector(copy:);
+    if ([key isEqualToString:@"v"]) return @selector(paste:);
+    if ([key isEqualToString:@"a"]) return @selector(selectAll:);
+    if ([key isEqualToString:@"z"]) return @selector(undo:);
+  } else if (modifiers == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) {
+    if ([key isEqualToString:@"z"]) return @selector(redo:);
+  }
+  return nullptr;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  if ([super performKeyEquivalent:event]) return YES;
+  if (event.type != NSEventTypeKeyDown || self.window.firstResponder != self) return NO;
+  SEL action = [self editActionForEvent:event];
+  if (!action) return NO;
+  // Let AppKit's Edit menu dispatch standard shortcuts when one is installed so menu bar feedback
+  // and user-customized key equivalents stay intact.
+  if (NSApp.mainMenu && MenuHasAction(NSApp.mainMenu, action)) return NO;
+  if (action == @selector(undo:)) {
+    if (self.undoManager.canUndo) [self.undoManager undo];
+    return YES;
+  }
+  if (action == @selector(redo:)) {
+    if (self.undoManager.canRedo) [self.undoManager redo];
+    return YES;
+  }
+  if (action == @selector(cut:)) {
+    [self cut:nil];
+    return YES;
+  }
+  if (action == @selector(copy:)) {
+    [self copy:nil];
+    return YES;
+  }
+  if (action == @selector(paste:)) {
+    [self paste:nil];
+    return YES;
+  }
+  if (action == @selector(selectAll:)) {
+    [self selectAll:nil];
+    return YES;
+  }
+  return NO;
+}
+
+@end
+
+NSTextView *PKCreatePlainTextEditor(NSRect frame) {
+  PKPlainTextView *editor = [[PKPlainTextView alloc] initWithFrame:frame];
+  editor.richText = NO;
+  editor.allowsUndo = YES;
+  editor.automaticQuoteSubstitutionEnabled = NO;
+  editor.automaticDashSubstitutionEnabled = NO;
+  return editor;
+}
+
+static void EditUserFile(NSString *name, NSString *header) {
+  using namespace ProjectKey::LearningFile;
+  if (!NSBundle.mainBundle.bundleIdentifier || !Enabled()) return;
+  std::string path = [PKSupportDirectory() URLByAppendingPathComponent:name].fileSystemRepresentation;
+  std::string original;
+  [NSApp activateIgnoringOtherApps:YES];
+  while (!Read(path, original, true, Format::Phrases)) {
+    NSAlert *error = [NSAlert new];
+    error.messageText = StorageText(lastFailure ?: kReadError);
+    [error addButtonWithTitle:StorageText("重試")];
+    [error addButtonWithTitle:StorageText("取消")];
+    if ([error runModal] != NSAlertFirstButtonReturn) return;
+  }
+  NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 520, 330)];
+  scroll.hasVerticalScroller = YES;
+  NSTextView *editor = PKCreatePlainTextEditor(scroll.bounds);
+  editor.string = original.empty() ? header : [NSString stringWithUTF8String:original.c_str()];
+  scroll.documentView = editor;
+  NSAlert *alert = [NSAlert new];
+  alert.messageText = StorageText([name containsString:@"exclude"] ? "排除詞" : "自訂詞");
+  alert.accessoryView = scroll;
+  [alert addButtonWithTitle:StorageText("儲存")].keyEquivalent = @"";
+  [alert addButtonWithTitle:StorageText("取消")];
+  alert.window.initialFirstResponder = editor;
+  while ([alert runModal] == NSAlertFirstButtonReturn) {
+    if (UpdatePhrases(path, original, editor.string.UTF8String)) return;
+    alert.informativeText = StorageText(lastFailure ?: kSaveError);
+  }
 }
 
 void PKEditUserPhrases(void) {
-  EditUserFile(@"phrases.txt", @"# 每行一個詞：詞、空白、注音或拼音\n# 音節以 - 連接，中間不留空白\n# 注音一聲不標；其他聲調寫在音節後，輕聲寫 ˙（ㄉㄜ˙）\n# 拼音依目前選用的方案；聲調寫成音節後的 1 到 5（輕聲寫 5），不寫則不限聲調\n# 例：小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ，或 小鍵 xiao3-jian4\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n");
+  EditUserFile(@"phrases.txt", @"# 自訂詞彙\n# 每行寫一個詞，輸入法會自動推算讀音。若讀音不符，可在詞後加一個空格，再寫注音或拼音。\n# 以下三種寫法擇一。使用範例時，請移除行首的 # 和空格。\n# 小鍵\n# 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ\n# 小鍵 xiao3-jian4\n#\n# 用 - 連接音節，中間不留空格。\n# 注音一聲不標，其他聲調標在音節後，輕聲也放在最後（如 ㄉㄜ˙）。\n# 漢語拼音可跨方案共用，聲調用 1 到 5 表示，5 為輕聲，省略數字則不限聲調。\n# 讀音後可加 @zhuyin 或 @pinyin 限定輸入方式。\n# 加 @nospeech 停用語音提示，或加 @ja=と-う-きょ-う 指定日文讀音。\n# 加 @key=tokyo 可自訂縮寫。按 Ctrl+Shift+; 後可用縮寫、倉頡或速成查詞。\n# 以 # 開頭的行會略過。存檔後，下次打字時生效。\n");
 }
 
 void PKEditExcludedPhrases(void) {
-  EditUserFile(@"exclude-phrases.txt", @"# 每行一個不要出現的詞：詞、空白、注音或拼音，格式同自訂詞\n# 選字時按 ⌦ 也會加到這裡\n# 存檔後，下一次打字就會用到；# 開頭的行不會讀入\n");
+  EditUserFile(@"exclude-phrases.txt", @"# 排除詞\n# 每行寫一個不想在候選列表看到的詞，輸入法會自動推算讀音。\n# 若要指定讀音，請在詞後加一個空格，再寫注音或拼音。\n# 以下三種寫法擇一。使用範例時，請移除行首的 # 和空格。\n# 小鍵\n# 小鍵 ㄒㄧㄠˇ-ㄐㄧㄢˋ\n# 小鍵 xiao3-jian4\n#\n# 用 - 連接音節，中間不留空格。\n# 注音一聲不標，其他聲調標在音節後，輕聲也放在最後（如 ㄉㄜ˙）。\n# 漢語拼音可跨方案共用，聲調用 1 到 5 表示，5 為輕聲，省略數字則不限聲調。\n# 讀音後可加 @zhuyin 或 @pinyin 限定輸入方式。\n# 選字時按 ⌦ 也能將候選詞加入排除詞清單。\n# 以 # 開頭的行會略過。存檔後，下次打字時生效。\n");
 }
 
 void PKEditJapanesePhrases(void) {
@@ -145,7 +407,20 @@ void PKShowDataFolder(void) {
 
 void PKRestoreSettings(void) {
   NSUserDefaults *defaults = PKDefaults();
-  for (NSString *key in [defaults persistentDomainForName:PKInputMethodBundleID]) [defaults removeObjectForKey:key];
+  for (NSString *key in [defaults persistentDomainForName:PKSettingsDomain]) {
+    if (![key isEqualToString:@"MigratedInputMethodDefaults"]) [defaults removeObjectForKey:key];
+  }
+}
+
+NSString *PKSelectionKeysError(NSString *keys) {
+  std::string error = ProjectKey::SelectionKeysError(keys.UTF8String);
+  return error.empty() ? nil : @(error.c_str());
+}
+
+NSArray<NSNumber *> *PKFindSettings(NSString *query, NSString *settings) {
+  NSMutableArray<NSNumber *> *lines = [NSMutableArray array];
+  for (size_t line : ProjectKey::FindSettings(query.UTF8String, settings.UTF8String)) [lines addObject:@(line)];
+  return lines;
 }
 
 BOOL PKRemoveUserWords(void) {
@@ -220,94 +495,69 @@ void PKRevealInputMethodInFinder(void) {
   [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ bundleURL ]];
 }
 
+static NSURL *SettingsAppURL(void) {
+  NSFileManager *files = NSFileManager.defaultManager;
+  NSString *installed = [PKAccountHome() stringByAppendingPathComponent:@"Applications/Project Key 設定.app"];
+  if ([files fileExistsAtPath:installed]) return [NSURL fileURLWithPath:installed isDirectory:YES];
+  NSURL *helper = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Project Key 設定.app" isDirectory:YES];
+  if (helper && [files fileExistsAtPath:helper.path]) return helper;
+  return nil;
+}
+
+void PKLaunchSettingsApp(BOOL welcome) {
+  if (!NSBundle.mainBundle.bundleIdentifier) return;  // unit tests run without a bundle
+  NSArray<NSRunningApplication *> *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:PKSettingsAppBundleID];
+  if (running.count > 0) {
+    PostDistributedNotification(welcome ? PKOpenWelcomeNotification : PKOpenSettingsNotification);
+    if (NSURL *url = running.firstObject.bundleURL ?: SettingsAppURL()) {
+      NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+      config.activates = YES;
+      [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:config completionHandler:nil];
+    }
+    return;
+  }
+  NSURL *url = SettingsAppURL();
+  if (!url) return;
+  NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+  config.activates = YES;
+  if (welcome) config.arguments = @[ @"--welcome" ];
+  [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:config completionHandler:nil];
+}
+
 @implementation PKSettingsWindow
 
 + (void)registerDefaults {
-  [PKDefaults() registerDefaults:@{
-    PKAbbreviatedKey : @NO,
-    PKOmitTonesKey : @NO,
-    PKFuzzySoundsKey : @NO,
-    PKEmojiListKey : @NO,
+  // The engine's defaults (Settings::DefaultValue), except the settings whose absence means unset.
+  NSMutableDictionary *defaults = [NSMutableDictionary dictionary];
+  for (int i = 0; i < static_cast<int>(ProjectKey::Setting::kCount); ++i) {
+    auto setting = static_cast<ProjectKey::Setting>(i);
+    switch (setting) {
+      case ProjectKey::Setting::kProofPreviewLastOn:   // Controller::toggleProof
+      case ProjectKey::Setting::kChoosingProofLastOn:
+      case ProjectKey::Setting::kCustomThemeColor:     // 自訂 is a + until a color is picked
+      case ProjectKey::Setting::kCustomBadgeColor:
+      case ProjectKey::Setting::kSpeechModel:          // KeepSpeechModel, which only a stored choice moves
+      case ProjectKey::Setting::kAutomaticSpeech:
+      case ProjectKey::Setting::kSpeechChinese:
+      case ProjectKey::Setting::kSpeechEnglish:
+      case ProjectKey::Setting::kSpeechJapanese:
+        continue;
+      default:
+        defaults[@(ProjectKey::Settings::Name(setting))] = @(ProjectKey::Settings::DefaultValue(setting));
+    }
+  }
+  [defaults addEntriesFromDictionary:@{
+    PKCandidatePositionKey : @1,  // before the cursor, as the system Zhuyin input does
     PKEmojiKeyCodeKey : @(kVK_ANSI_Grave),
     PKEmojiModifiersKey : @(NSEventModifierFlagShift),
-    PKAssociatedPhrasesKey : @NO,
-    PKRememberChoicesKey : @YES,
-    PKEnglishModeKey : @YES,
-    PKShiftToggleKey : @YES,
-    PKFullWidthToggleKey : @YES,
-    PKModePerAppKey : @NO,
-    PKShowModeOnFocusKey : @YES,
-    PKShowWidthFillKey : @YES,
-    PKCapsLockToggleKey : @NO,
-    PKJapaneseKey : @0,
-    PKEnglishToZhuyinKey : @YES,
-    PKZhuyinToEnglishKey : @YES,
     PKTabInterceptKey : @NO,
-    PKTraditionalChineseKey : @YES,
-    PKSimplifiedKey : @NO,
-    PKSimplifiedToggleKey : @NO,
     PKSimplifiedKeyCodeKey : @(kVK_ANSI_F),
     PKSimplifiedModifiersKey : @(NSEventModifierFlagControl | NSEventModifierFlagShift),
-    PKDictationKey : @NO,
     PKDictationKeyCodeKey : @(kVK_RightOption),
     PKDictationModifiersKey : @0,
-    PKSpeechModelKey : @0,
-    PKCheckForUpdatesKey : @YES,
-    PKAppearanceKey : @3,  // 自動
-    PKThemeColorKey : @0,  // 青綠
-    PKBadgeColorKey : @9,  // 跟隨主題色
-    PKProofPreviewKey : @1,
-    PKChoosingProofKey : @1,
-    PKInputWindowKey : @NO,
-    PKCandidatePositionKey : @1,  // before the cursor, as the system Zhuyin input does
-    PKNextDoubtfulKey : @YES,
-    PKKeypadPicksKey : @YES,
-    PKWheelScrollKey : @YES,
-    PKSpaceActionKey : @0,  // 選字
-    PKReturnActionKey : @0,  // 原樣送出
-    PKGridColumnsKey : @0,
     PKCandidateSizeKey : @0,
-    PKRowWidthKey : @0,
-    @"StatsShape" : @0,
-    @"StatsLegends" : @0,
-    PKTypingStatsKey : @NO,
-    PKSwitchLifeKey : @50000000,
-    PKTypingCandidatesKey : @YES,
-    PKDigitPicksKey : @NO,
-    PKJucheKey : @NO,
-    PKEnglishPhraseFirstKey : @NO,
-    PKCompositionLimitKey : @0,
-    PKBoBanKey : @NO,
-    PKVerticalKey : @0,
-    PKKeyboardLayoutKey : @0,
-    PKSimplifiedKeyboardLayoutKey : @-1,
   }];
-}
-
-+ (void)showWithClearChoices:(void (^)(void))clearChoices models:(id<PKModels>)models {
-  static NSWindow *window;
-  // A new form each time: one opened again offers 清除 again and checks for an update again.
-  NSView *form = [PKSettingsForm makeViewWithClearChoices:clearChoices models:models];
-  if (!window) {
-    window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, form.fittingSize.width, form.fittingSize.height)
-                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                   NSWindowStyleMaskFullSizeContentView
-                                           backing:NSBackingStoreBuffered
-                                             defer:YES];
-    window.title = @"Project Key 設定";
-    window.identifier = @"ProjectKeySettingsWindow";
-    window.toolbarStyle = NSWindowToolbarStyleUnified;  // the sidebar runs up beside the traffic lights
-    // SwiftUI puts the split view's title in a toolbar only when the window has one. Icon only:
-    // the default leaves a row for labels under the items, 14pt taller than System Settings'.
-    window.toolbar = [[NSToolbar alloc] init];
-    window.toolbar.displayMode = NSToolbarDisplayModeIconOnly;
-    window.releasedWhenClosed = NO;
-    [window center];
-  }
-  if (!window.visible) window.contentView = form;  // an open window keeps its state
-  // The input method is a background app; it has to come forward for the window to take keys.
-  [NSApp activateIgnoringOtherApps:YES];
-  [window makeKeyAndOrderFront:nil];
+  [PKDefaults() registerDefaults:defaults];
 }
 
 @end

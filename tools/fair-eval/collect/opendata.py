@@ -60,14 +60,28 @@ def speech():
         if not fresh or len(got) < 50:
             break
         page += 1
+    previous = set()
+    path = os.path.join(OUT, "speech.jsonl")
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as records:
+            previous = {json.loads(row)["url"] for row in records if row.strip()}
     for url, (held, published, gazette) in sorted(docs.items()):
         paras = []
-        for line in web.get(url).split("\n"):
+        try:
+            text = web.get(url)
+        except requests.HTTPError as e:  # the agenda list names some text files the server does not have
+            if e.response is None or e.response.status_code != 404 or url in previous:
+                raise
+            print("no published transcript", url, file=sys.stderr)
+            continue
+        for line in text.split("\n"):
             m = SPEAKER.match(line.strip())
             if m and m.group(1) != "主席" and len(HAN.findall(m.group(2))) >= 30:
                 paras.append(m.group(2))
         if paras:
             out.append(dict(url=url, gazette=gazette, held=held, published=published, body="\n".join(paras)))
+    if not out:
+        raise SystemExit("No speech records collected. No files replaced.")
     write("speech.jsonl", out)
 
 
@@ -89,7 +103,8 @@ def wiki_api(**params):
 
 
 def wiki():
-    assert SINCE and UNTIL != "9999", "wiki needs --since and --until"
+    if not (SINCE and UNTIL != "9999"):
+        raise AssertionError("wiki needs --since and --until")
     created, cont = [], {}
     while True:
         d = wiki_api(action="query", list="recentchanges", rctype="new", rcnamespace=0, rcshow="!redirect|!bot", rclimit=500, rcdir="newer",
@@ -137,7 +152,8 @@ def health():
     y, m, d = SINCE.split("-")
     r = requests.get(HPA, params={"startdate": f"{y}/{int(m)}/{int(d)}"}, headers={"User-Agent": web.UA}, timeout=60)
     r.raise_for_status()
-    out = [dict(url=e["連結網址"], title=e["標題"], published=e["發布日期"], agency="衛生福利部國民健康署",
+    # the interface gives links to an internal address; the public pages have the same path
+    out = [dict(url=re.sub(r"^https?://[^/]+", "https://www.hpa.gov.tw", e["連結網址"]), title=e["標題"], published=e["發布日期"], agency="衛生福利部國民健康署",
                 body="\n".join(extract.paragraphs(BeautifulSoup(e["內容"], "html.parser"))))
            for e in json.loads(r.content.decode("utf-8-sig")) if SINCE <= e["發布日期"] <= UNTIL]
     # the list shows the date as separate year-month and day boxes, so each release's own page gives the date;

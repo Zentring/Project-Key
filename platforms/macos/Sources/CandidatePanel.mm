@@ -1,11 +1,12 @@
+#import "SettingsWindow.h"
 #import "CandidatePanel.h"
 
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
 
-#include "Controller.h"
-#include "PanelMetrics.h"
+#include "common/Client.h"
+#include "common/PanelMetrics.h"
 
 NSString *const PKAppearanceKey = @"Appearance";
 NSString *const PKCandidateSizeKey = @"CandidateSize";
@@ -21,6 +22,10 @@ BOOL PKGlassAvailable(void) {
 }
 
 @implementation PKPanelContent
+- (instancetype)init {
+  if ((self = [super init])) _labels = @"123456789";  // as ProjectKey::PanelContent's
+  return self;
+}
 @end
 
 namespace {
@@ -64,7 +69,7 @@ CGFloat Ease(CGFloat t) {
 // A color choice's theme (主題色's or 切換提示色's), read at each show as the appearance is;
 // 跟隨系統 takes the system's accent color.
 Colors::Theme ThemeFrom(NSString *choiceKey, NSString *customKey) {
-  NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+  NSUserDefaults *defaults = PKDefaults();
   NSInteger choice = [defaults integerForKey:choiceKey];
   uint32_t system = Colors::kNoColor, custom = Colors::kNoColor;
   if (choice == Colors::kSystemTheme) {
@@ -83,14 +88,14 @@ Colors::Theme CurrentTheme() {
 }
 
 BOOL UsesGlass() {
-  return PKGlassAvailable() && [NSUserDefaults.standardUserDefaults integerForKey:PKAppearanceKey] == 1;
+  return PKGlassAvailable() && [PKDefaults() integerForKey:PKAppearanceKey] == 1;
 }
 
 // The whole window is drawn at the shared metrics and scaled, so it keeps its proportions: to the
 // size the settings give, or, as 自動, to the text being typed into (14 pt text, common on web
 // pages, keeps the metrics as designed).
 CGFloat ScaleFor(PKPanelContent *content) {
-  NSInteger percent = [NSUserDefaults.standardUserDefaults integerForKey:PKCandidateSizeKey];
+  NSInteger percent = [PKDefaults() integerForKey:PKCandidateSizeKey];
   if (percent > 0) return percent / 100.0;
   if (content.textSize <= 0) return 1;
   return std::clamp<CGFloat>(content.textSize / 14, 0.8, 1.25);
@@ -99,7 +104,7 @@ CGFloat ScaleFor(PKPanelContent *content) {
 // 淺色, or 自動 while the system is in light mode; read at each show, so a switch of the system's
 // mode takes effect with the next candidates.
 BOOL UsesLight() {
-  NSInteger appearance = [NSUserDefaults.standardUserDefaults integerForKey:PKAppearanceKey];
+  NSInteger appearance = [PKDefaults() integerForKey:PKAppearanceKey];
   if (appearance != 3) return appearance == 2;
   NSAppearance *system = NSApp ? NSApp.effectiveAppearance : NSAppearance.currentDrawingAppearance;
   return ![[system bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] isEqualToString:NSAppearanceNameDarkAqua];
@@ -137,8 +142,18 @@ CGFloat WidthOf(NSString *string, NSFont *font) {
 }
 
 // A cell's natural width: side padding, label, gap, text, side padding.
+CGFloat CellPadding() {
+  static CGFloat padding = kCellSide + WidthOf(@"6", LabelFont()) + kLabelGap + kCellSide;
+  return padding;
+}
+
+CGFloat EmWidth() {
+  static CGFloat width = WidthOf(@"國", CandidateFont());
+  return width;
+}
+
 CGFloat CellWidth(NSString *candidate) {
-  return kCellSide + WidthOf(@"6", LabelFont()) + kLabelGap + WidthOf(candidate, CandidateFont()) + kCellSide;
+  return CellPadding() + WidthOf(candidate, CandidateFont());
 }
 
 // Every column fits a two-character word; longer words span more columns.
@@ -148,12 +163,66 @@ CGFloat ColumnWidth() {
 }
 
 NSInteger Span(NSString *candidate) {
+  if (const char *utf8 = candidate.UTF8String) {
+    if (int units = EstimatedFullWidthUnits(utf8); units > 0) {
+      return EstimatedColumns(units, static_cast<float>(CellPadding()), static_cast<float>(EmWidth()),
+                              static_cast<float>(ColumnWidth()), static_cast<int>(PKMaxGridColumns));
+    }
+  }
   NSInteger span = (NSInteger)ceil((CellWidth(candidate) + kCellGap) / (ColumnWidth() + kCellGap));
   return MAX(1, MIN(PKMaxGridColumns, span));
 }
 
 NSDictionary *Attributes(NSFont *font, NSColor *color) {
   return @{NSFontAttributeName : font, NSForegroundColorAttributeName : color};
+}
+
+// Core Graphics retains rasterized glyphs at every panel scale and subpixel
+// position. Draw common Han runs as outlines instead. Leave shaping, fallback
+// fonts, variation selectors and color emoji to AppKit.
+void DrawPanelText(NSString *text, NSPoint point, NSDictionary *attributes) {
+  NSFont *font = attributes[NSFontAttributeName];
+  CTFontRef face = (__bridge CTFontRef)font;
+  constexpr NSUInteger limit = 64;
+  UniChar chars[limit];
+  CGGlyph glyphs[limit];
+  NSUInteger n = text.length;
+  if (!n) return;
+  bool han = n <= limit;
+  if (han) {
+    [text getCharacters:chars range:NSMakeRange(0, n)];
+    for (NSUInteger i = 0; i < n; ++i) han &= chars[i] >= 0x4e00 && chars[i] <= 0x9fff;
+  }
+  if (!han || !CTFontGetGlyphsForCharacters(face, chars, glyphs, n)) {
+    [text drawAtPoint:point withAttributes:attributes];
+    return;
+  }
+  CGSize advances[limit];
+  CTFontGetAdvancesForGlyphs(face, kCTFontOrientationHorizontal, glyphs, advances, n);
+  CGMutablePathRef run = CGPathCreateMutable();
+  CGAffineTransform transform = CGAffineTransformMake(1, 0, 0, -1, point.x, point.y + round(font.ascender));
+  for (NSUInteger i = 0; i < n; ++i) {
+    CGPathRef path = CTFontCreatePathForGlyph(face, glyphs[i], nullptr);
+    if (!path) {
+      CGPathRelease(run);
+      [text drawAtPoint:point withAttributes:attributes];
+      return;
+    }
+    CGPathAddPath(run, &transform, path);
+    CGPathRelease(path);
+    transform.tx += advances[i].width;
+  }
+  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+  CGContextSaveGState(ctx);
+  [attributes[NSForegroundColorAttributeName] setFill];
+  CGContextAddPath(ctx, run);
+  [attributes[NSForegroundColorAttributeName] setStroke];
+  CGContextSetLineJoin(ctx, kCGLineJoinRound);
+  // Match the weight of smoothed AppKit text at the panel’s design scale.
+  CGContextSetLineWidth(ctx, 0.25);
+  CGContextDrawPath(ctx, kCGPathFillStroke);
+  CGContextRestoreGState(ctx);
+  CGPathRelease(run);
 }
 
 // Top of a single line of `font` centered in a line box starting at `top`.
@@ -185,6 +254,7 @@ NSColor *PKThemePresetColor(NSInteger choice) {
 // rowTop to where the content puts them, and a proof row that comes, goes or changes sides
 // fades out of its old place and into its new one. progress runs from 0 to 1.
 - (void)morphFrom:(PKPanelContent *)old proofBelow:(BOOL)oldProofBelow rowTop:(CGFloat)rowTop;
+- (void)releaseCachedDisplay;
 @property(nonatomic) CGFloat progress;
 @end
 
@@ -198,6 +268,9 @@ NSColor *PKThemePresetColor(NSInteger choice) {
   CGFloat _oldRowTop;
   PanelHit _hover;  // the candidate under the pointer
   NSTrackingArea *_tracking;
+  PKPanelContent *_cellsContent;
+  CGFloat _cellsReservedPageWidth;
+  std::vector<std::vector<CellBox>> _cachedCells;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -264,6 +337,7 @@ NSColor *PKThemePresetColor(NSInteger choice) {
 }
 
 - (std::vector<std::vector<CellBox>>)cells {
+  if (_cellsContent == self.content && self.content != nil && _cellsReservedPageWidth == self.reservedPageWidth) return _cachedCells;
   std::vector<std::vector<CellBox>> rows;
   for (NSArray<NSString *> *row in self.content.rows) {
     std::vector<int> spans;
@@ -275,7 +349,10 @@ NSColor *PKThemePresetColor(NSInteger choice) {
     rows.push_back(self.content.vertical ? ColumnCells(naturalWidths, self.content.pageLabel ? PageLineWidth(self.reservedPageWidth) : 0)
                                          : RowCells(spans, naturalWidths, static_cast<float>(ColumnWidth()), self.content.gridAligned));
   }
-  return rows;
+  _cellsContent = self.content;
+  _cellsReservedPageWidth = self.reservedPageWidth;
+  _cachedCells = rows;
+  return _cachedCells;
 }
 
 - (CGFloat)cellsRight:(const std::vector<std::vector<CellBox>> &)cells {
@@ -483,15 +560,6 @@ NSColor *PKThemePresetColor(NSInteger choice) {
   face.lineWidth = 0.5;
   [[self.mutedColor colorWithAlphaComponent:0.35] setStroke];
   [face stroke];
-  if ([self.content.keyHint isEqualToString:@"⇥"]) {  // the system's own Tab symbol
-    NSImageSymbolConfiguration *style = [[NSImageSymbolConfiguration configurationWithPointSize:_labelFont.pointSize weight:NSFontWeightMedium]
-        configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ self.mutedColor ]]];
-    NSImage *symbol = [[NSImage imageWithSystemSymbolName:@"arrow.right.to.line" accessibilityDescription:@"Tab"] imageWithSymbolConfiguration:style];
-    NSSize size = symbol.size;
-    NSRect frame = NSMakeRect(NSMidX(cap) - size.width / 2, NSMidY(cap) - size.height / 2, size.width, size.height);
-    [symbol drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
-    return;
-  }
   NSDictionary *attributes = Attributes(_labelFont, self.mutedColor);
   // Centered on its ink, not its line box: a symbol such as ⇥ sits high in the line.
   NSRect ink = [self.content.keyHint boundingRectWithSize:NSZeroSize options:NSStringDrawingUsesDeviceMetrics attributes:attributes];
@@ -542,14 +610,14 @@ NSColor *PKThemePresetColor(NSInteger choice) {
     NSUInteger split = self.content.caret > start && self.content.caret < start + segment.length ? self.content.caret - start : 0;
     if (split) {
       NSString *head = [segment substringToIndex:split];
-      [head drawAtPoint:NSMakePoint(x, textTop) withAttributes:attributes];
+      DrawPanelText(head, NSMakePoint(x, textTop), attributes);
       x += [self widthOf:head font:_proofFont];
       drawCursor(&x);
       NSString *tail = [segment substringFromIndex:split];
-      [tail drawAtPoint:NSMakePoint(x, textTop) withAttributes:attributes];
+      DrawPanelText(tail, NSMakePoint(x, textTop), attributes);
       x += [self widthOf:tail font:_proofFont];
     } else {
-      [segment drawAtPoint:NSMakePoint(x, textTop) withAttributes:attributes];
+      DrawPanelText(segment, NSMakePoint(x, textTop), attributes);
       x += [self widthOf:segment font:_proofFont];
     }
     NSColor *mark = active ? self.accentSoftColor
@@ -587,14 +655,14 @@ NSColor *PKThemePresetColor(NSInteger choice) {
         NSRect cell = NSMakeRect(x, cellTop, cells[r][i].width, kCellHeight);
         [[NSBezierPath bezierPathWithRoundedRect:cell xRadius:kPillRadius yRadius:kPillRadius] fill];
       }
-      NSString *label = [NSString stringWithFormat:@"%lu", i + 1];
+      NSString *label = i < self.content.labels.length ? [self.content.labels substringWithRange:NSMakeRange(i, 1)] : @"";
       if (labeled) {
         [label drawAtPoint:NSMakePoint(x + kCellSide, labelTop)
             withAttributes:Attributes(_labelFont, on ? [NSColor colorWithWhite:1 alpha:0.72] : self.mutedColor)];
       }
       CGFloat textX = x + kCellSide + [self widthOf:@"6" font:_labelFont] + kLabelGap;
       NSColor *color = on ? NSColor.whiteColor : self.textColor;
-      [row[i] drawAtPoint:NSMakePoint(textX, textTop) withAttributes:Attributes(_candidateFont, color)];
+      DrawPanelText(row[i], NSMakePoint(textX, textTop), Attributes(_candidateFont, color));
     }
   }
   CGFloat cellTop = top + kRowTop;  // the chevron and page label sit on the first row
@@ -620,6 +688,15 @@ NSColor *PKThemePresetColor(NSInteger choice) {
     [self.content.pageLabel drawAtPoint:NSMakePoint(x - kChevronGap - labelWidth, pageTop)
                          withAttributes:Attributes(_pageFont, self.mutedColor)];
   }
+}
+
+- (void)releaseCachedDisplay {
+  [_slideTimer invalidate];
+  _slideTimer = nil;
+  _oldContent = nil;
+  _cellsContent = nil;
+  _cachedCells.clear();
+  _cachedCells.shrink_to_fit();
 }
 
 @end
@@ -652,6 +729,7 @@ NSColor *PKThemePresetColor(NSInteger choice) {
   NSString *_announced;  // what VoiceOver last read of the selection; nil while typing or hidden
   CGFloat _scale;  // the size the container's corners were made for
   CGFloat _wheelRest;  // what the wheel or swipe moved short of a row
+  NSUInteger _autoHideGeneration;
 }
 
 + (instancetype)shared {
@@ -755,6 +833,7 @@ NSColor *PKThemePresetColor(NSInteger choice) {
 }
 
 - (void)show:(PKPanelContent *)content beside:(PKCandidatePanel *)panel {
+  NSUInteger generation = ++_autoHideGeneration;
   [self useCurrentAppearanceFor:content];
   _view.content = content;
   NSSize size = [_view fittingSize];
@@ -765,6 +844,16 @@ NSColor *PKThemePresetColor(NSInteger choice) {
   [_panel invalidateShadow];
   _view.needsDisplay = YES;
   [self orderFront];
+  if (content.transient) {
+    constexpr CGFloat kHold = (kBadgeFadeInMs + kBadgeHoldMs) / 1000.0;
+    __weak PKCandidatePanel *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      PKCandidatePanel *strongSelf = weakSelf;
+      if (strongSelf && strongSelf->_autoHideGeneration == generation) {
+        [strongSelf hideWithDuration:kBadgeFadeOutMs / 1000.0];
+      }
+    });
+  }
 }
 
 - (void)orderFront {
@@ -786,6 +875,13 @@ NSColor *PKThemePresetColor(NSInteger choice) {
     context.duration = kWindowFadeDuration;
     self->_panel.animator.alphaValue = 1;
   }];
+}
+
+// A caret/line rect from IMK has positive height and a real screen origin; apps with no
+// focused text field (e.g. Chrome right after window activation, or LINE before layout settles)
+// report NSZeroRect or (0, 0).
+static BOOL HasValidLineRect(NSRect lineRect) {
+  return NSHeight(lineRect) > 0 && !NSEqualPoints(lineRect.origin, NSZeroPoint);
 }
 
 // The visible frame of the screen the text is on.
@@ -821,14 +917,14 @@ static BOOL PlaceAbove(NSRect line, NSRect visible, CGFloat height) {
   NSSize size = [window->_view fittingSize];
   NSRect visible = VisibleFrame(lineRect);
   if (rows) {
-    [self show:rows below:lineRect reserving:size.height + kProofWindowGap];
+    [self show:rows below:lineRect proofSize:size];
   } else {
     [self hide];
   }
   BOOL above = rows ? _aboveText : PlaceAbove(lineRect, visible, PlacementHeight(proof, size.height));
   CGFloat y = above ? NSMaxY(lineRect) + kGapToText : NSMinY(lineRect) - kGapToText - size.height;
   if (rows) y = above ? NSMaxY(_target) + kProofWindowGap : NSMinY(_target) - kProofWindowGap - size.height;
-  CGFloat x = MAX(NSMinX(visible), MIN(NSMinX(lineRect) - kAnchorInset, NSMaxX(visible) - size.width));
+  CGFloat x = rows ? NSMinX(_target) : MAX(NSMinX(visible), MIN(NSMinX(lineRect) - kAnchorInset, NSMaxX(visible) - size.width));
   window->_aboveText = above;
   window->_anchorRect = lineRect;
   window->_target = NSMakeRect(x, y, size.width, size.height);
@@ -840,36 +936,47 @@ static BOOL PlaceAbove(NSRect line, NSRect visible, CGFloat height) {
 }
 
 - (void)show:(PKPanelContent *)content below:(NSRect)lineRect {
-  [self show:content below:lineRect reserving:0];
+  [self show:content below:lineRect proofSize:NSZeroSize];
 }
 
 // Include the separate proof window when checking available space.
-- (void)show:(PKPanelContent *)content below:(NSRect)lineRect reserving:(CGFloat)extra {
+- (void)show:(PKPanelContent *)content below:(NSRect)lineRect proofSize:(NSSize)proofSize {
   [self useCurrentAppearanceFor:content];
-  // Animate changes in size and selection independently.
-  BOOL animate = self.isVisible && !_hiding && !ReducesMotion();
-  NSRect from = _panel.frame;
+  // A deferred layout correction reuses the displayed content. Snap to the corrected
+  // caret even when both coordinates look valid. New edits still animate normally.
   PKPanelContent *old = _view.content;
+  BOOL animate = old != content && self.isVisible && HasValidLineRect(_anchorRect) &&
+                 HasValidLineRect(lineRect) && !ReducesMotion();
+  NSRect from = _panel.frame;
   BOOL oldProofBelow = _view.proofBelow;
   CGFloat oldRowTop = _view.shownRowTop;
   _view.content = content;
   NSSize size = [_view fittingSize];
   NSRect visible = VisibleFrame(lineRect);
+  CGFloat extra = proofSize.height > 0 ? proofSize.height + kProofWindowGap : 0;
   _aboveText = PlaceAbove(lineRect, visible, PlacementHeight(content, size.height + extra));
   CGFloat edge = _aboveText ? NSMaxY(lineRect) + kGapToText : NSMinY(lineRect) - kGapToText;
   int fullPage = FullPageHeight(content.vertical, content.columns, ScaleFor(content));
-  CGFloat top = edge - CandidateTopOffset(_aboveText, content.vertical, fullPage, size.height);
+  BOOL pagedColumn = content.vertical && content.pageLabel != nil;
+  CGFloat top = edge - CandidateTopOffset(_aboveText, pagedColumn, fullPage, size.height);
   NSRect frame = NSMakeRect(NSMinX(lineRect) - kAnchorInset, top - size.height, size.width, size.height);
   _view.proofBelow = YES;
-  frame.origin.x = MAX(NSMinX(visible), MIN(NSMinX(frame), NSMaxX(visible) - size.width));
+  frame.origin.x = MAX(NSMinX(visible), MIN(NSMinX(frame), NSMaxX(visible) - MAX(size.width, proofSize.width)));
+  // Snap the anchor immediately, but animate size and selection in local coordinates.
+  // The proof is already at its final position, so keep its adjoining edge fixed.
+  BOOL pinMaxY = !_aboveText || pagedColumn;
+  from.origin.x = NSMinX(frame);
+  if (proofSize.height > 0) from.size.height = NSHeight(frame);
+  from.origin.y = pinMaxY ? NSMaxY(frame) - NSHeight(from) : NSMinY(frame);
   _anchorRect = lineRect;
   _target = frame;
   [PKModeIndicator.shared avoid:frame];  // both sit under the caret
-  [_view moveSelectionAnimated:animate];
+  // A post-layout correction must not cancel a selection slide already in progress.
+  if (old != content || !self.isVisible) [_view moveSelectionAnimated:animate];
   [_morphTimer invalidate];
   _morphTimer = nil;
-  const PanelResize<CGFloat> resize{{NSMinX(frame), NSMinY(frame), size.width, size.height}, NSWidth(from), NSHeight(from), !_aboveText || content.vertical};
-  if (animate && (resize.changesSize() || oldRowTop != _view.rowTop || old.showsProof != content.showsProof || oldProofBelow != _view.proofBelow)) {
+  const PanelResize<CGFloat> resize{{NSMinX(frame), NSMinY(frame), size.width, size.height}, {NSMinX(from), NSMinY(from), NSWidth(from), NSHeight(from)}, pinMaxY};
+  if (animate && (resize.changes() || oldRowTop != _view.rowTop || old.showsProof != content.showsProof || oldProofBelow != _view.proofBelow)) {
     const auto initial = resize.at(0);
     [_panel setFrame:NSMakeRect(initial.x, initial.y, initial.width, initial.height) display:NO];
     [_view morphFrom:old proofBelow:oldProofBelow rowTop:oldRowTop];
@@ -883,9 +990,11 @@ static BOOL PlaceAbove(NSRect line, NSRect visible, CGFloat height) {
       CGFloat e = Ease(t);
       const auto bounds = resize.at(e);
       [panel->_panel setFrame:NSMakeRect(bounds.x, bounds.y, bounds.width, bounds.height) display:YES];
-      [panel->_panel invalidateShadow];
       panel->_view.progress = e;
-      if (t >= 1) panel->_morphTimer = nil;
+      if (t >= 1) {
+        [panel->_panel invalidateShadow];
+        panel->_morphTimer = nil;
+      }
     }];
     [NSRunLoop.currentRunLoop addTimer:_morphTimer forMode:NSRunLoopCommonModes];
   } else {
@@ -918,21 +1027,38 @@ static BOOL PlaceAbove(NSRect line, NSRect visible, CGFloat height) {
   });
 }
 
-- (void)hide {
+- (void)releaseBackingStore {
+  [_morphTimer invalidate];
+  _morphTimer = nil;
+  [_panel orderOut:nil];
+  // Shrink hidden buffered panels so macOS releases their Retina IOSurface backing stores.
+  NSRect frame = _panel.frame;
+  if (NSWidth(frame) > 1 || NSHeight(frame) > 1) {
+    [_panel setFrame:NSMakeRect(NSMinX(frame), NSMinY(frame), 1, 1) display:NO];
+  }
+  [_view releaseCachedDisplay];
+}
+
+- (void)hideWithDuration:(NSTimeInterval)duration {
+  ++_autoHideGeneration;
   if (!self.isVisible) return;
   _announced = nil;
   _hiding = YES;
   NSUInteger fade = ++_fades;
   if (ReducesMotion()) {
-    [_panel orderOut:nil];
+    [self releaseBackingStore];
     return;
   }
   [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-    context.duration = kWindowFadeDuration;
+    context.duration = duration;
     self->_panel.animator.alphaValue = 0;
   } completionHandler:^{
-    if (self->_fades == fade) [self->_panel orderOut:nil];
+    if (self->_fades == fade) [self releaseBackingStore];
   }];
+}
+
+- (void)hide {
+  [self hideWithDuration:kWindowFadeDuration];
 }
 
 - (NSRect)frame {
@@ -1016,8 +1142,9 @@ static BOOL PlaceAbove(NSRect line, NSRect visible, CGFloat height) {
 @implementation PKModeGlyphView
 
 - (void)drawRect:(NSRect)dirtyRect {
+  if (self.glyph.length == 0) return;
   NSRect bounds = self.bounds;
-  CGFloat size = [self.glyph isEqualToString:@"A"] ? 18 : 17.5;
+  CGFloat size = ([self.glyph isEqualToString:@"A"] || [self.glyph isEqualToString:@"a"]) ? 18 : 17.5;
   NSFont *font = [NSFont fontWithName:@"PingFang TC Semibold" size:size] ?: [NSFont boldSystemFontOfSize:size];
   // The glyph's outline, centered: text drawn with a knockout erases past the clip, a path does not.
   CTFontRef ctFont = (__bridge CTFontRef)font;
@@ -1134,7 +1261,7 @@ static NSRect Beside(NSRect badge, NSRect rect) {
   _mode.hidden = !mode;
   _label.hidden = mode.has_value();
   if (mode) {
-    NSInteger choice = [NSUserDefaults.standardUserDefaults integerForKey:PKBadgeColorKey];
+    NSInteger choice = [PKDefaults() integerForKey:PKBadgeColorKey];
     Colors::Theme theme = choice == Colors::kFollowTheme ? CurrentTheme() : ThemeFrom(PKBadgeColorKey, PKCustomBadgeColorKey);
     _mode.glyph = @(mode->glyph.c_str());
     _mode.fillFraction = mode->fill;
@@ -1155,12 +1282,19 @@ static NSRect Beside(NSRect badge, NSRect rect) {
   _bars.needsDisplay = YES;
   CGFloat labelLeft = levels.count ? left + kBarsWidth + kBarLabelGap : 0;
   _label.frame = NSMakeRect(labelLeft, (kSide - NSHeight(_label.frame)) / 2, levels.count ? labelWidth : width, NSHeight(_label.frame));
-  NSRect frame = NSMakeRect(NSMinX(lineRect), NSMinY(lineRect) - kGapToText - kSide, width, kSide);
-  NSScreen *screen = NSScreen.mainScreen;
-  for (NSScreen *candidate in NSScreen.screens) {
-    if (NSPointInRect(lineRect.origin, candidate.frame)) screen = candidate;
+  NSRect frame;
+  if (HasValidLineRect(lineRect)) {
+    frame = NSMakeRect(NSMinX(lineRect), NSMinY(lineRect) - kGapToText - kSide, width, kSide);
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens) {
+      if (NSPointInRect(lineRect.origin, candidate.frame)) screen = candidate;
+    }
+    if (NSMinY(frame) < NSMinY(screen.visibleFrame)) frame.origin.y = NSMaxY(lineRect) + kGapToText;
+  } else {
+    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 800, 600);
+    frame = NSMakeRect(round(NSMidX(visible) - width / 2), NSMinY(visible) + 48, width, kSide);
   }
-  if (NSMinY(frame) < NSMinY(screen.visibleFrame)) frame.origin.y = NSMaxY(lineRect) + kGapToText;
   if (PKCandidatePanel.shared.visible) frame = Beside(frame, PKCandidatePanel.shared.frame);
   if (PKCandidatePanel.proof.visible) frame = Beside(frame, PKCandidatePanel.proof.frame);
   [_panel setFrame:frame display:YES];
@@ -1185,6 +1319,15 @@ static NSRect Beside(NSRect badge, NSRect rect) {
   });
 }
 
+- (void)releaseBackingStore {
+  [_panel orderOut:nil];
+  NSRect frame = _panel.frame;
+  if (NSWidth(frame) > 1 || NSHeight(frame) > 1) {
+    [_panel setFrame:NSMakeRect(NSMinX(frame), NSMinY(frame), 1, 1) display:NO];
+  }
+  _bars.levels = nil;
+}
+
 - (void)fadeOut {
   NSUInteger generation = ++_generation;
   BOOL still = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -1192,7 +1335,7 @@ static NSRect Beside(NSRect badge, NSRect rect) {
     context.duration = still ? 0 : kBadgeFadeOutMs / 1000.0;
     self->_panel.animator.alphaValue = 0;
   } completionHandler:^{
-    if (generation == self->_generation) [self->_panel orderOut:nil];
+    if (generation == self->_generation) [self releaseBackingStore];
   }];
 }
 
@@ -1211,7 +1354,25 @@ static NSRect Beside(NSRect badge, NSRect rect) {
   [layer addAnimation:breath forKey:@"breath"];
 }
 
+- (BOOL)isVisible {
+  return _panel.visible;
+}
+
+- (NSRect)frame {
+  return _panel.frame;
+}
+
+- (void)hide {
+  ++_generation;
+  _dictating = NO;
+  _said = nil;
+  [self releaseBackingStore];
+}
+
 - (void)show:(NSString *)label below:(NSRect)lineRect {
+  // Skip the mode badge when the app has no valid caret rect (matching Windows) so switching
+  // to a window without a focused text field never flashes it at the bottom-left corner.
+  if (!HasValidLineRect(lineRect) && ProjectKey::ModeGlyphOf(label.UTF8String ?: "").has_value()) return;
   _dictating = NO;
   [self breathe:NO];
   [self setLabel:label levels:@[] below:lineRect];

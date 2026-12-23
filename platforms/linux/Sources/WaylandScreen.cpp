@@ -13,6 +13,7 @@
 #include <fcitx/instance.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -109,6 +111,12 @@ bool HyprlandBlursInputMethods() {
   const char* signature = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
   const char* runtime = std::getenv("XDG_RUNTIME_DIR");
   if (!signature || !runtime) return false;
+  static std::chrono::steady_clock::time_point lastChecked{};
+  static bool cachedResult = false;
+  auto now = std::chrono::steady_clock::now();
+  if (lastChecked != std::chrono::steady_clock::time_point{} && now - lastChecked < std::chrono::seconds(5)) {
+    return cachedResult;
+  }
   std::string path = std::string(runtime) + "/hypr/" + signature + "/.socket.sock";
   sockaddr_un address{};
   if (path.size() >= sizeof(address.sun_path)) return false;
@@ -117,6 +125,9 @@ bool HyprlandBlursInputMethods() {
   auto on = [&](const std::string& option) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
+    timeval tv{0, 200000};  // 200 ms timeout so a wedged compositor never freezes Fcitx5
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     std::string request = "j/getoption " + option, reply;
     if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
         write(fd, request.data(), request.size()) == static_cast<ssize_t>(request.size())) {
@@ -128,7 +139,9 @@ bool HyprlandBlursInputMethods() {
     size_t value = reply.find("\"int\":");
     return value != std::string::npos && reply.find_first_not_of(' ', value + 6) == reply.find('1', value + 6);
   };
-  return on("decoration:blur:enabled") && on("decoration:blur:input_methods");
+  cachedResult = on("decoration:blur:enabled") && on("decoration:blur:input_methods");
+  lastChecked = now;
+  return cachedResult;
 }
 
 class WaylandWindow;
@@ -145,9 +158,9 @@ class WaylandScreen final : public Screen {
   std::unique_ptr<Window> createWindow(std::function<void()> exposed, std::function<void()> moved) override;
   // The compositor knows the caret; frames start from it. Smithay's compositors put a popup's
   // corner at the caret's top instead of below it, so frames start a caret's height down.
-  // A compositor that leaves room left of the caret says how much (caretX_), so the candidates
-  // can line up with the text as elsewhere.
-  fcitx::Rect caret(const fcitx::InputContext&, const fcitx::Rect&) const override { return fcitx::Rect(caretX_, 0, caretX_, caretHeight_); }
+  // A positive popup-relative x is the compositor's correction at the right
+  // edge. Adding it as padding widens the surface and triggers another shift.
+  fcitx::Rect caret(const fcitx::InputContext&, const fcitx::Rect&) const override { return fcitx::Rect(0, 0, 0, caretHeight_); }
   // And keeps the popups on screen.
   int width() const override { return INT_MAX / 2; }
   int height() const override { return INT_MAX / 2; }
@@ -219,7 +232,6 @@ class WaylandScreen final : public Screen {
   // Fcitx5's own panel making one each time it shows: so a window makes a new one as it shows.
   WaylandWindow* newestPanel_ = nullptr;
   int caretHeight_ = 0;
-  int caretX_ = 0;
   std::unordered_map<wl_display*, Globals> connections_;
   std::vector<WaylandWindow*> windows_;
   std::unique_ptr<fcitx::HandlerTableEntry<fcitx::WaylandConnectionCreated>> created_;
@@ -399,16 +411,24 @@ const wl_pointer_listener WaylandScreen::kPointerListener = {
           globals->scrollRest = 0;
           globals->pointerX = wl_fixed_to_int(x);
           globals->pointerY = wl_fixed_to_int(y);
-          for (WaylandWindow* window : globals->screen->windows_) {
-            if (window->surface() == surface) window->move(globals->pointerX, globals->pointerY);
+          auto windows = globals->screen->windows_;
+          for (WaylandWindow* window : windows) {
+            if (window->surface() == surface) {
+              window->move(globals->pointerX, globals->pointerY);
+              break;
+            }
           }
         },
     .leave =
         [](void* data, wl_pointer*, uint32_t, wl_surface* surface) {
           auto* globals = static_cast<Globals*>(data);
           globals->pointerSurface = nullptr;
-          for (WaylandWindow* window : globals->screen->windows_) {
-            if (window->surface() == surface) window->move(0, 0, /*leaving=*/true);
+          auto windows = globals->screen->windows_;
+          for (WaylandWindow* window : windows) {
+            if (window->surface() == surface) {
+              window->move(0, 0, /*leaving=*/true);
+              break;
+            }
           }
         },
     .motion =
@@ -416,8 +436,12 @@ const wl_pointer_listener WaylandScreen::kPointerListener = {
           auto* globals = static_cast<Globals*>(data);
           globals->pointerX = wl_fixed_to_int(x);
           globals->pointerY = wl_fixed_to_int(y);
-          for (WaylandWindow* window : globals->screen->windows_) {
-            if (window->surface() == globals->pointerSurface) window->move(globals->pointerX, globals->pointerY);
+          auto windows = globals->screen->windows_;
+          for (WaylandWindow* window : windows) {
+            if (window->surface() == globals->pointerSurface) {
+              window->move(globals->pointerX, globals->pointerY);
+              break;
+            }
           }
         },
     .button =
@@ -425,8 +449,12 @@ const wl_pointer_listener WaylandScreen::kPointerListener = {
           auto* globals = static_cast<Globals*>(data);
           constexpr uint32_t kLeftButton = 0x110;  // BTN_LEFT
           if (button != kLeftButton || state != WL_POINTER_BUTTON_STATE_RELEASED || !globals->pointerSurface) return;
-          for (WaylandWindow* window : globals->screen->windows_) {
-            if (window->surface() == globals->pointerSurface) window->click(globals->pointerX, globals->pointerY);
+          auto windows = globals->screen->windows_;
+          for (WaylandWindow* window : windows) {
+            if (window->surface() == globals->pointerSurface) {
+              window->click(globals->pointerX, globals->pointerY);
+              break;
+            }
           }
         },
     .axis =
@@ -438,8 +466,12 @@ const wl_pointer_listener WaylandScreen::kPointerListener = {
           int notches = static_cast<int>(globals->scrollRest / kNotch);
           if (!notches) return;
           globals->scrollRest -= notches * kNotch;
-          for (WaylandWindow* window : globals->screen->windows_) {
-            if (window->surface() == globals->pointerSurface && window->mapped && window->scrolled) window->scrolled(notches);
+          auto windows = globals->screen->windows_;
+          for (WaylandWindow* window : windows) {
+            if (window->surface() == globals->pointerSurface && window->mapped && window->scrolled) {
+              window->scrolled(notches);
+              break;
+            }
           }
         },
 };
@@ -563,6 +595,11 @@ const zwp_input_popup_surface_v2_listener WaylandWindow::kPopupListener = {
           // preedit text. Its app-relative caret can change even though the
           // popup-relative offset stays the same. Re-map the stack once per
           // new origin, without treating app coordinates as drawing offsets.
+          // A valid app-relative update can end an empty-caret interval
+          // even when we already know the compositor positions the popup.
+          const bool known = y != 0 || height != 0;
+          const bool visibilityChanged = known != window->screen_.caretKnown_;
+          window->screen_.caretKnown_ = known;
           bool follow = false;
           if (!inPopup) {
             const std::pair<int, int> origin{x, y};
@@ -570,22 +607,18 @@ const zwp_input_popup_surface_v2_listener WaylandWindow::kPopupListener = {
                      window->appCaret_ != origin;
             window->appCaret_ = origin;
             if (window->screen_.popupCoords_) {
-              if (follow) window->moved_();
+              if (follow || (visibilityChanged && window->mapped)) window->moved_();
               return;
             }
           }
           bool above = aboveInPopup;
           int caretHeight = inPopup || window->screen_.placesBelow_ ? 0 : height;
-          int caretX = inPopup ? std::max(0, x) : 0;
-          bool known = y != 0 || height != 0;
-          if (!follow && above == window->above_ && caretHeight == window->screen_.caretHeight_ && caretX == window->screen_.caretX_ &&
-              known == window->screen_.caretKnown_) {
+          if (!follow && above == window->above_ && caretHeight == window->screen_.caretHeight_ &&
+              !visibilityChanged) {
             return;
           }
-          window->screen_.caretKnown_ = known;
           window->above_ = above;
           window->screen_.caretHeight_ = caretHeight;
-          window->screen_.caretX_ = caretX;
           if (window->mapped) window->moved_();
         },
 };
@@ -702,6 +735,9 @@ void WaylandWindow::unmap() {
   }
   wl_surface_attach(surface_, nullptr, 0, 0);
   wl_surface_commit(surface_);
+  // A hidden window keeps no pixels: the two buffers of a full candidate window are megabytes.
+  for (Buffer& buffer : buffers_) buffer.clear();
+  painting_ = nullptr;
   flush();
 }
 
@@ -745,7 +781,7 @@ void WaylandWindow::release() {
 // bottom, above it it ends at the caret's top.
 cairo_t* WaylandWindow::beginPaint() {
   if (!mapped || !surface_) return nullptr;
-  if (needsCaret && !screen_.caretKnown_) {
+  if (popup_ && needsCaret && !screen_.caretKnown_) {
     if (surfaceHeight_) {  // hidden until the caret arrives, which places it again (moved_)
       wl_surface_attach(surface_, nullptr, 0, 0);
       wl_surface_commit(surface_);
@@ -754,7 +790,10 @@ cairo_t* WaylandWindow::beginPaint() {
     }
     return nullptr;
   }
-  auto [width, height] = surfaceExtent();
+  // KWin's input panel (v1) never tells the side it chose, and room kept for the far side would
+  // show as a gap to the text when it goes above: the gap to the caret (frame.y), mirrored, instead.
+  auto [width, height] = surfaceExtent(!panelSurface_);
+  if (panelSurface_) height += frame.y;
   surfaceWidth_ = width;
   if (height > 0 && height != surfaceHeight_) {
     recentHeights_[recentHeightNext_++ % recentHeights_.size()] = height;

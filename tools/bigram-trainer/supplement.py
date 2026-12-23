@@ -8,6 +8,11 @@ Usage:
                                                    listed terms (listed_candidates.py, listed_counts.py)
   supplement.py complements <data.txt>            找得到 and its like with the neutral 得
   supplement.py merge <data.txt> <lines>...        data.txt with the lines added
+  supplement.py readings <data.txt> <McBopomofo's data.txt> <reading-shares.tsv>
+                                                   data.txt with a character's own readings scored by how often it is
+                                                   read so, and without the added words' readings it hardly has
+  supplement.py curated <data.txt> <reported-terms.tsv> [rejected-terms.tsv]
+                                                   apply curated reachability terms and rejection/floor guards
   supplement.py rebase <new> <old> <trained>      trained (old's lines and the words added to it) on new instead
 
 rebase carries McBopomofo's fixes into a published dictionary between training runs: the
@@ -35,6 +40,8 @@ TERM_SCORE = -7.0         # a listed term the corpus lacks: under every common w
 FLOOR = -6.8              # data.txt's score for a character's rare readings (葉 ㄕㄜˋ)
 ROAD_SUFFIX = re.compile(r"(大道|路|街|巷|道)$")
 COMPLEMENTS = "到上了起出下住見來完好動懂過開著清去成多"  # what follows 得 in 找得到, 聽得懂, 大得多
+MIN_SAMPLES = 100         # a character seen alone fewer times keeps the scores it has
+UNLIKELY = 2.0            # log10: a reading a hundred times rarer than the likeliest one of the same word
 
 
 def is_han(text):
@@ -113,6 +120,7 @@ def mined(data_path, candidates_path):
             continue
         # Every reading of a one-character part: data.txt's scores for single
         # characters do not say which reading is common (長 ㄓㄤˇ is at its floor).
+        # readings() drops the ones the character hardly has.
         readings = [""]
         for part in parts:
             options = list(known[part]) if len(part) == 1 else [max(known[part], key=known[part].get)]
@@ -125,8 +133,8 @@ def mined(data_path, candidates_path):
 
 
 def place_readings(known, name):
-    """Readings of a name from its longest dictionary parts; none when a part is unknown or too ambiguous."""
-    readings, i = [""], 0
+    """Readings of a name from its longest dictionary parts; falls back to top-scoring reading per part when > MAX_READING_VARIANTS."""
+    parts, i = [], 0
     while i < len(name):
         j = next(j for j in range(min(len(name), i + 4), i, -1) if name[i:j] in known or j == i + 1)
         part = name[i:j]
@@ -137,10 +145,14 @@ def place_readings(known, name):
             options = [r for r, s in known[part].items() if s > FLOOR or top <= FLOOR]
         else:
             options = [max(known[part], key=known[part].get)]
+        parts.append((part, options))
+        i = j
+    readings = [""]
+    for _, options in parts:
         readings = [f"{r}-{o}" if r else o for r in readings for o in options]
         if len(readings) > MAX_READING_VARIANTS:
-            return []
-        i = j
+            # Too many polyphone combinations: emit the single highest-scoring reading per part instead of dropping.
+            return ["-".join(max(known[p], key=known[p].get) for p, _ in parts)]
     return readings
 
 
@@ -248,6 +260,232 @@ def merge(data_path, extra_paths):
     write(lines)
 
 
+def read_counts(path):
+    """{character: {reading: samples}} from reading-shares.tsv, for the characters sampled MIN_SAMPLES times."""
+    counts = {}
+    with open(path, encoding="utf-8") as f:
+        for row in f:
+            if not row.startswith("#"):
+                character, reading, count = row.split()
+                counts.setdefault(character, {})[reading] = int(count)
+    return {c: by_reading for c, by_reading in counts.items() if sum(by_reading.values()) >= MIN_SAMPLES}
+
+
+def spellings(base_rows, own):
+    """{character: {reading: the readings typed for the same word, itself included}}.
+
+    The samples say which word a character is, not how its typist says it: 這個 is tagged ㄓㄜˋ ㄍㄜ˙ and typed
+    ㄓㄜˋ ㄍㄜˋ as well. Two readings are spellings of one word where McBopomofo lists a word under both (法國,
+    角色), and where one is the other said lightly (啊 ㄚ˙ and ㄚ). 口吃 and 吃飯 share no row, so 吃's ㄐㄧˊ and
+    ㄔ stay apart. own is {character: its readings}.
+    """
+    groups = {}
+
+    def join(character, a, b):
+        group = groups.setdefault(character, {})
+        merged = group.get(a, {a}) | group.get(b, {b})
+        for reading in merged:
+            group[reading] = merged
+
+    rows_of = {}
+    for reading, word in base_rows:
+        if reading.count("-") + 1 == len(word) > 1:
+            rows_of.setdefault(word, []).append(reading.split("-"))
+    for word, rows in rows_of.items():
+        for a in rows:
+            for b in rows:
+                differing = [i for i in range(len(word)) if a[i] != b[i]]
+                if len(differing) == 1:
+                    join(word[differing[0]], a[differing[0]], b[differing[0]])
+    for character, readings_ in own.items():
+        for light in (r for r in readings_ if r.endswith("˙")):
+            for toned in (r for r in readings_ if r.rstrip("ˊˇˋ") == light[:-1]):
+                join(character, light, toned)
+    return groups
+
+
+def readings(data_path, base_path, shares_path):
+    """data.txt with the reading shares measured on text (standalone.cpp, reading_shares.py) put to use.
+
+    McBopomofo gives a character's first reading its whole frequency, the second and third a fixed part of it, and
+    the rest the floor, whatever people read it as: 吃 ㄐㄧˊ outranks 寄 and 長 ㄓㄤˇ is at the floor. Here a
+    character keeps its highest-scoring readings unchanged. For each other reading, use the larger of its
+    measured share and the share of all its spellings together, discounted by its original score gap from
+    the best spelling. A reading outside the tagger's inventory keeps its score.
+    The words added to base_path's got every reading of such a character for want of these shares (mined,
+    place_readings); the readings a hundred times rarer than another of the same word go, as 喜歡吃 with ㄐㄧˊ.
+    """
+    counts = read_counts(shares_path)
+    with open(base_path, encoding="utf-8") as f:
+        base = {tuple(l.split()[:2]) for l in f if l[0] not in "#_" and l.strip()}
+    with open(data_path, encoding="utf-8") as f:
+        rows = [l.rstrip("\n") for l in f if not l.startswith("#") and l.strip()]
+    own, variants = {}, {}
+    for reading, word, score in (r.split() for r in rows if r[0] != "_"):
+        if "-" not in reading and word in counts:
+            own.setdefault(word, {})[reading] = max(float(score), own.get(word, {}).get(reading, -math.inf))
+        elif reading.count("-") + 1 == len(word):
+            variants.setdefault(word, []).append(reading.split("-"))
+
+    groups = spellings(base, own)
+    relative = {}  # character: {reading: log10 of how much rarer than the character it is}
+    for character, scores in own.items():
+        sampled = counts[character]
+        total = sum(sampled.values())
+        # Half a sample for each reading: one no sample had is rare, not impossible.
+        share = lambda n: math.log10((n + 0.5) / (total + 0.5 * len(sampled)))
+        relative[character] = {}
+        for reading, score in scores.items():
+            group = groups.get(character, {}).get(reading, {reading})
+            measured = [r for r in group if r in sampled]
+            if not measured:
+                continue
+            together = share(sum(sampled[r] for r in measured)) + score - max(scores.get(r, -math.inf) for r in group)
+            relative[character][reading] = max(together, share(sampled[reading]) if sampled.get(reading) else -math.inf)
+            if not any(sampled[r] for r in measured):  # no sample is no reason to put it above McBopomofo's score
+                relative[character][reading] = min(relative[character][reading], score - max(scores.values()))
+
+    def likelihood(word, syllables, differing):
+        return sum(relative.get(word[i], {}).get(syllables[i], 0.0) for i in differing)
+
+    lines, rescored, dropped = [], 0, 0
+    for row in rows:
+        if row[0] == "_":  # punctuation and macros
+            lines.append(row)
+            continue
+        reading, word, score = row.split()
+        if reading in relative.get(word, {}):
+            # The tagger can miss colloquial readings in Taiwan. Keep every top-scoring
+            # row verbatim so rounding cannot break a tie (e.g. 這 ㄓㄜˋ and ㄓㄟˋ).
+            best = max(own[word].values())
+            if float(score) == best or best <= FLOOR:
+                lines.append(row)
+                continue
+            new = max(FLOOR, best + relative[word][reading])
+            rescored += abs(new - float(score)) > 1e-6
+            lines.append(line(reading, word, new))
+            continue
+        others = variants.get(word, [])
+        if len(others) > 1 and (reading, word) not in base:
+            syllables = reading.split("-")
+            differing = [i for i in range(len(word)) if len({o[i] for o in others}) > 1]
+            if likelihood(word, syllables, differing) < max(likelihood(word, o, differing) for o in others) - UNLIKELY:
+                dropped += 1
+                continue
+        lines.append(row)
+    if not ({l.split()[1] for l in lines} == {r.split()[1] for r in rows}):
+        raise AssertionError("a word lost all its readings")
+    print(f"{rescored} readings rescored, {dropped} unlikely readings of added words dropped", file=sys.stderr)
+    write(lines)
+
+
+ZHUYIN_READING = re.compile(r"^[ㄅ-ㄩˊˇˋ˙]+(?:-[ㄅ-ㄩˊˇˋ˙]+)*$")
+
+
+def parse_reported(path):
+    """[(word, reading_or_empty)] from reported-terms.tsv."""
+    entries = []
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            word = cols[0].strip()
+            reading = cols[1].strip() if len(cols) >= 3 and ZHUYIN_READING.match(cols[1].strip()) else ""
+            if word:
+                entries.append((word, reading))
+    return entries
+
+
+def parse_rejected(path):
+    """[(reading, word, action)] from rejected-terms.tsv."""
+    entries = []
+    with open(path, encoding="utf-8") as f:
+        for number, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            if len(cols) < 3 or cols[2].strip() not in ("drop", "floor"):
+                raise SystemExit(f"{path}:{number}: expected reading<TAB>word<TAB>drop|floor")
+            entries.append((cols[0].strip(), cols[1].strip(), cols[2].strip()))
+    return entries
+
+
+def curated(data_path, reported_path, rejected_path=None):
+    """Apply curated reachability terms (reported-terms.tsv) and rejection/floor rules (rejected-terms.tsv)."""
+    with open(data_path, encoding="utf-8") as f:
+        rows = [l.rstrip("\n") for l in f if not l.startswith("#") and l.strip()]
+
+    rejected = {}
+    if rejected_path:
+        for reading, word, action in parse_rejected(rejected_path):
+            rejected[(reading, word)] = action
+
+    # Count single-char entries per syllable so 'drop' never leaves a syllable empty.
+    single_counts = {}
+    for row in rows:
+        if row[0] == "_":
+            continue
+        reading = row.split()[0]
+        if "-" not in reading:
+            single_counts[reading] = single_counts.get(reading, 0) + 1
+
+    lines, dropped, floored = [], 0, 0
+    for row in rows:
+        if row[0] == "_":
+            lines.append(row)
+            continue
+        reading, word, score_s = row.split()
+        action = rejected.get((reading, word))
+        if action == "drop":
+            if "-" not in reading and single_counts.get(reading, 0) <= 1:
+                print(f"kept {reading} {word}: sole character for syllable", file=sys.stderr)
+                lines.append(row)
+            else:
+                if "-" not in reading:
+                    single_counts[reading] -= 1
+                dropped += 1
+            continue
+        if action == "floor":
+            score = float(score_s)
+            if score > FLOOR:
+                lines.append(line(reading, word, FLOOR))
+                floored += 1
+                continue
+        lines.append(row)
+
+    known = {}
+    for row in lines:
+        if row[0] == "_":
+            continue
+        reading, word, score_s = row.split()
+        known.setdefault(word, {})[reading] = float(score_s)
+
+    added = 0
+    for word, explicit in parse_reported(reported_path):
+        if explicit:
+            if explicit not in known.get(word, {}):
+                lines.append(line(explicit, word, TERM_SCORE))
+                known.setdefault(word, {})[explicit] = TERM_SCORE
+                added += 1
+            continue
+        if word in known:
+            continue
+        derived = place_readings(known, word)
+        if not derived:
+            print(f"curated: cannot derive reading for {word}", file=sys.stderr)
+            continue
+        for reading in derived:
+            lines.append(line(reading, word, TERM_SCORE))
+            known.setdefault(word, {})[reading] = TERM_SCORE
+            added += 1
+
+    print(f"curated: {added} added, {floored} floored, {dropped} dropped", file=sys.stderr)
+    write(lines)
+
+
 def rebase(new_path, old_path, trained_path):
     new_words = read_data(new_path).keys()
     with open(old_path, encoding="utf-8") as f:
@@ -260,7 +498,8 @@ def rebase(new_path, old_path, trained_path):
                 continue
             if l.split()[1] not in new_words:
                 added.append(l)
-    assert added, "the trained dictionary adds nothing to the old one: wrong files?"
+    if not (added):
+        raise AssertionError("the trained dictionary adds nothing to the old one: wrong files?")
     print(f"{len(added)} added lines kept", file=sys.stderr)
     with open(new_path, encoding="utf-8") as f:
         lines = [l.rstrip("\n") for l in f if not l.startswith("#") and l.strip()]
@@ -283,6 +522,10 @@ if __name__ == "__main__":
         complements(data)
     elif command == "merge":
         merge(data, rest)
+    elif command == "readings":
+        readings(data, *rest)
+    elif command == "curated":
+        curated(data, *rest)
     elif command == "rebase":
         rebase(data, *rest)
     else:

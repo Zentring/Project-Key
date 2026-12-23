@@ -34,16 +34,14 @@ targets:
     platform: iOS
     sources:
       - Keyboard
-      - path: ../../core/engine/Composer.cpp
-      - path: ../../core/engine/Controller.cpp
-      - path: ../../core/engine/Bigram.cpp
-      - path: ../../core/engine/Reading.cpp
-      - path: ../../core/engine/CharModel.cpp
-      - path: ../../core/engine/SentenceModel.cpp
-      - path: ../../core/engine/PersonalModel.cpp
-      - path: ../../core/engine/UserChoices.cpp
-      - path: ../../core/engine/MixedWords.cpp
-      - path: ../../core/engine/InputMacro.cpp
+      - path: ../../core/engine/common
+        includes: ["**/*.cpp"]
+      - path: ../../core/engine/controller
+        includes: ["**/*.cpp"]
+      - path: ../../core/engine/engines
+        includes: ["**/*.cpp"]
+      - path: ../../core/engine/model
+        includes: ["**/*.cpp"]
       - path: build/mcbopomofo/Source/Engine/AssociatedPhrasesV2.cpp
       - path: build/mcbopomofo/Source/Engine/ByteBlockBackedDictionary.cpp
       - path: build/mcbopomofo/Source/Engine/McBopomofoLM.cpp
@@ -59,15 +57,14 @@ targets:
       - path: build/mcbopomofo/Source/Engine/gramambular2/reading_grid.cpp
       - path: build/data.txt
         buildPhase: resources
-      - path: build/associated-phrases-v2.txt
-        buildPhase: resources
       - path: build/models
         buildPhase: resources
       - path: ../../core/data/emoji.txt  # the emoji panel's groups and the emoji a word offers
         buildPhase: resources
       - path: ../../core/data/EMOJI-NOTICE.txt
         buildPhase: resources
-      - path: ../../core/data/mixed-words.txt
+      - path: ../../core/data/mixed-words
+        type: folder
         buildPhase: resources
     entitlements:
       path: build/Keyboard.entitlements
@@ -86,7 +83,7 @@ targets:
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/../../core/engine", "$(SRCROOT)/build/mcbopomofo/Source/Engine"]
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Keyboard/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Project Key
+        INFOPLIST_KEY_CFBundleDisplayName: Project Key 中文輸入法
         APPLICATION_EXTENSION_API_ONLY: YES
         # The GIF panel's GIPHY key, given on the command line (GIPHY_API_KEY=...); without it the panel loads nothing.
         GIPHY_API_KEY: ""
