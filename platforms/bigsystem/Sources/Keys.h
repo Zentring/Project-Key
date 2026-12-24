@@ -3,7 +3,7 @@
 
 #include <optional>
 
-#include "Controller.h"
+#include "controller/Controller.h"
 #include "bs/ime.h"
 
 namespace ProjectKey::BigSystem {

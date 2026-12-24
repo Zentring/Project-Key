@@ -29,7 +29,8 @@ uint32_t Length(const std::string& text) { return static_cast<uint32_t>(text.siz
 uint32_t ModeOf(const std::string& label) {
   std::optional<ModeGlyph> glyph = ModeGlyphOf(label);
   if (!glyph) return BS_IME_MODE_UNKNOWN;
-  return glyph->glyph == "A" ? BS_IME_MODE_ENGLISH : BS_IME_MODE_NATIVE;
+  // English is a capital with Caps Lock on, a small letter without.
+  return glyph->glyph == "A" || glyph->glyph == "a" ? BS_IME_MODE_ENGLISH : BS_IME_MODE_NATIVE;
 }
 
 uint32_t PanelFlagsOf(const PanelContent& content) {

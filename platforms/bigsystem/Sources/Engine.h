@@ -10,7 +10,7 @@
 #include <string>
 
 #include "ContractClient.h"
-#include "Controller.h"
+#include "controller/Controller.h"
 #include "MemorySettings.h"
 #include "StoredSettings.h"
 #include "bs/ime.h"

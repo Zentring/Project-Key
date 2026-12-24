@@ -10,7 +10,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
+#elif !defined(__BIGSYSTEM__)
 #include <sys/stat.h>
 #endif
 
@@ -156,7 +156,7 @@ std::optional<FileVersion> FileStamp(const std::string& utf8Path) {
     if (GetFileInformationByHandle(file, &info)) id = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
     CloseHandle(file);
   }
-#else
+#elif !defined(__BIGSYSTEM__)  // Big System names no file identity: the time and length have to tell
   struct stat info;
   if (::stat(Path(utf8Path).c_str(), &info) == 0) id = info.st_ino;
 #endif

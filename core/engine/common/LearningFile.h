@@ -2,7 +2,7 @@
 
 #include <sstream>
 #include <climits>
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__BIGSYSTEM__)
 #include <sys/file.h>
 #endif
 #include "common/PrivateFile.h"
@@ -165,6 +165,13 @@ inline bool UpdatePhrases(const std::string& path, const std::string& original, 
       CloseHandle(handle);
     }
   } guard{mutex, locked};
+#elif defined(__BIGSYSTEM__)
+  // No lock across processes: the input method is the only writer of the phrases there, and the
+  // comparison below still refuses to overwrite a change.
+  std::error_code error;
+  std::filesystem::create_directories(Path(path).parent_path(), error);
+  if (error) return Fail(path, kSaveError);
+  const bool locked = true;
 #else
   const auto parent = Path(path).parent_path();
   std::error_code error;

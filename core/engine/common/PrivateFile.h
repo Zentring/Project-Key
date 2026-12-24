@@ -5,7 +5,8 @@
 #include <fstream>
 #include <random>
 
-#ifndef _WIN32
+// Big System has no POSIX files: std::filesystem and streams do what mkdir and open do elsewhere.
+#if !defined(_WIN32) && !defined(__BIGSYSTEM__)
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,7 +38,7 @@ bool SavePrivateFile(const std::string& path, Write write) {
     uint64_t token = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
     stage = target;
     stage += ".tmp-" + std::to_string(token);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__BIGSYSTEM__)
     if (::mkdir(stage.c_str(), 0700) == 0) {
       created = true;
       break;
@@ -53,7 +54,7 @@ bool SavePrivateFile(const std::string& path, Write write) {
   if (!created) return false;
   const auto file = stage / "data";
   error.clear();
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__BIGSYSTEM__)
   int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (fd < 0) {
     error = std::make_error_code(std::errc::io_error);

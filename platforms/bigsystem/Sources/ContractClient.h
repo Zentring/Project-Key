@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-#include "Controller.h"
+#include "controller/Controller.h"
 #include "bs/ime.h"
 
 namespace ProjectKey::BigSystem {
