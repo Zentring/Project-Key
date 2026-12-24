@@ -48,6 +48,7 @@ public sealed partial class MainWindow {
 
   // Empties the page and names it: 關於, then these.
   private void BeginSubpage(params string[] crumbs) {
+    ParkFocus();
     foreach (StackPanel panel in PageHost.Children.OfType<StackPanel>()) panel.Visibility = Visibility.Collapsed;
     LicensesPage.Children.Clear();
     LicensesPage.Visibility = Visibility.Visible;
@@ -64,11 +65,14 @@ public sealed partial class MainWindow {
     });
 
   private void OnCrumb(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args) {
+    ParkFocus();
     if (args.Index == 0) {
       ShowPage(AboutItem);
       Return(aboutOffset, LicensesCard);
     } else if (args.Index == 1 && ((List<string>)sender.ItemsSource).Count > 2) {
-      ShowLicenses(((List<string>)sender.ItemsSource)[2]);
+      string from = ((List<string>)sender.ItemsSource)[2];
+      // Once the breadcrumb hears it lost the focus: else it takes it again as its items change, and the search box after it.
+      DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ShowLicenses(from));
     }
   }
 
@@ -211,7 +215,11 @@ public sealed partial class MainWindow {
     };
   }
 
-  // Else the focus of the card clicked, now gone, goes to the search box, which opens its list.
+  // Before what has the focus goes: else it passes to the search box, which opens its list.
+  private void ParkFocus() => AboutItem.Focus(FocusState.Programmatic);
+
+  // Once the page is laid out: its new cards take no focus before.
   private void FocusSubpage() =>
-    (FocusManager.FindFirstFocusableElement(LicensesPage) as Control)?.Focus(FocusState.Programmatic);
+    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+      (FocusManager.FindFirstFocusableElement(LicensesPage) as Control)?.Focus(FocusState.Programmatic));
 }
