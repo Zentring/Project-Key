@@ -11,6 +11,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -355,11 +356,13 @@ class Controller {
   void pick(int index, bool moveOn = true);
   void pickFromTypingRow(int index);  // typing goes on
 
-  void commit();
+  void commit(std::string_view suffix = {});
   // 送出整句: the sentence as the proof row has it, guesses for syllables still shown as Zhuyin, as Tab sends it.
   void commitSentence();
-  // Commits `text`, the composition as Enter or Tab sends it.
-  void commitText(const std::string& text);
+  // Commits `text`, the composition as Enter or Tab sends it, with `learning` excluding macro segments.
+  void commitText(const std::string& text, std::string learning);
+  // Builds PersonalModel learning text from segments, replacing macro segments with a non-Han separator.
+  static std::string learningText(const std::vector<Segment>& segments, size_t maxStart = SIZE_MAX);
   // Text the composition put in the document, for what the user typed (Environment::personal).
   void learn(const std::string& committed);
   void rememberCommitted(const std::string& text);
@@ -392,9 +395,9 @@ class Controller {
     uint32_t activeStart = 0, activeLength = 0;
   };
   // Also lists the segments in `proof`, the one at `typing` active.
-  MarkedText markText(std::optional<size_t> typing, PanelContent& proof) const;
+  MarkedText markText(std::optional<size_t> typing, PanelContent& proof, std::u16string* learning = nullptr) const;
   // The marked composition text as refresh() shows it, without updating the client or panel.
-  std::string shownText() const;
+  std::string shownText(std::string* learning = nullptr) const;
   // The syllables Shift+Left and Shift+Right selected, in UTF-16 units of the composition.
   struct SyllableSelection {
     uint32_t start, length;
@@ -419,7 +422,7 @@ class Controller {
   void describeChoice(PanelContent& content);
   // A romanization's composition: the syllables as their letters, spaced apart, but the words
   // picked from the candidates and punctuation as they are; the proof row has the sentence.
-  void spell(Composition& composition) const;
+  void spell(Composition& composition, std::string* learning = nullptr) const;
   void showPanel(PanelContent content);
   void hidePanel();
 

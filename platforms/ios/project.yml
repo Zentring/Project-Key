@@ -63,6 +63,8 @@ targets:
         buildPhase: resources
       - path: ../../core/data/EMOJI-NOTICE.txt
         buildPhase: resources
+      - path: ../../THIRD_PARTY_NOTICES.md
+        buildPhase: resources
       - path: ../../core/data/mixed-words
         type: folder
         buildPhase: resources

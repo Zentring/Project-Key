@@ -926,8 +926,16 @@ void TextService::keyDown(ITfContext* context, WPARAM wParam, LPARAM lParam, BOO
   // composition is ranked after the Han characters there, as on macOS and Linux.
   bool typing = !message.key.characters.empty() && !message.key.control && !message.key.alt && !message.key.win;
   bool reconvert = wParam == VK_BACK && message.key.shift && !message.key.control && !message.key.alt && !message.key.win;
-  if ((englishMode_ && (wParam == VK_TAB || message.key.characters == "@" || message.key.characters == "/")) || (!englishMode_ && !composition_ && (typing || reconvert))) {
-    message.context = textBeforeCaret(context);
+  const bool sendsText = (englishMode_ && (wParam == VK_TAB || message.key.characters == "@" || message.key.characters == "/")) || (!englishMode_ && !composition_ && (typing || reconvert));
+  if (sendsText) {
+    if (auto before = textBeforeCaret(context)) message.context = std::move(*before);
+    else message.contextUnknown = true;
+  }
+  // On every key, as the engine remembers the ones such an app types itself. One that does give its text is
+  // known all the same: a key in 英, which sends no text, reads it for this alone.
+  const bool transitory = isTransitory(context);
+  if (transitory && message.context.empty()) {
+    message.contextUnknown = !englishMode_ || !typing || sendsText || textBeforeCaret(context).value_or("").empty();
   }
   std::optional<Protocol::Reply> reply = sendKey(message, wParam);
   if (!reply) return;
@@ -935,8 +943,7 @@ void TextService::keyDown(ITfContext* context, WPARAM wParam, LPARAM lParam, BOO
   // text before the caret; documents of apps reached through the IMM32
   // compatibility layer (transitory) do not show it, so the offer would be empty.
   // Before the reply is kept for OnKeyDown, which applies it as it is.
-  TF_STATUS status{};
-  if (englishMode_ && SUCCEEDED(context->GetStatus(&status)) && (status.dwStaticFlags & TS_SS_TRANSITORY)) {
+  if (englishMode_ && transitory) {
     std::erase_if(reply->operations, [](const Protocol::Operation& o) { return o.op == Protocol::Op::kShowPanel && !o.panel.keyHint.empty(); });
   }
   *eaten = reply->handled;
@@ -1741,21 +1748,32 @@ RECT TextService::anchorRect(TfEditCookie cookie, ITfContext* context, HWND* win
   return rect;
 }
 
-std::string TextService::textBeforeCaret(ITfContext* context) {
+bool TextService::isTransitory(ITfContext* context) {
+  TF_STATUS status{};
+  return SUCCEEDED(context->GetStatus(&status)) && (status.dwStaticFlags & TS_SS_TRANSITORY);
+}
+
+// Empty for a caret at the start of the document; nothing when the app did not give the text.
+std::optional<std::string> TextService::textBeforeCaret(ITfContext* context) {
   std::wstring text;
-  editSession(context, TF_ES_READ, [&text, context](TfEditCookie cookie) {
+  bool read = false;
+  editSession(context, TF_ES_READ, [&text, &read, context](TfEditCookie cookie) {
     TF_SELECTION selection{};
     ULONG fetched = 0;
     if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || !fetched) return;
     ITfRange* range = selection.range;
     range->Collapse(cookie, TF_ANCHOR_START);
     LONG shifted = 0;
-    range->ShiftStart(cookie, -64, &shifted, nullptr);
     wchar_t buffer[64];
     ULONG length = 0;
-    if (SUCCEEDED(range->GetText(cookie, 0, buffer, 64, &length))) text.assign(buffer, length);
+    if (SUCCEEDED(range->ShiftStart(cookie, -64, &shifted, nullptr)) &&
+        SUCCEEDED(range->GetText(cookie, 0, buffer, 64, &length))) {
+      text.assign(buffer, length);
+      read = true;
+    }
     range->Release();
   }, true);  // the result is needed now
+  if (!read) return std::nullopt;
   return Narrow(text);
 }
 

@@ -1,6 +1,6 @@
 # 從原始碼建置
 
-各平台有自己的建置指令碼，但外部原始碼、詞庫與模型的取得方式相同。本頁說明建置前要下載的內容、建置時產生的資料，以及各平台從原始碼到安裝的步驟。
+各平台有自己的建置指令碼，但外部原始碼、詞庫與模型的取得方式相同。
 
 ## 建置流程
 
@@ -61,7 +61,7 @@ McBopomofo 是必要相依元件，由 macOS、Linux 與 iOS 的建置指令碼�
 
 `fetch-contributors.py` 產生設定視窗顯示的貢獻者清單，需要連線到 GitHub。取得的名單比 GitHub 顯示的人數少時，指令碼會失敗，避免產生不完整的清單；名單中的機器人帳號會略過。CI 與發行流程會執行它。本機建置沒有這份資料也能完成，macOS 與 Linux 會顯示提示。
 
-`settings-rules.py` 將設定項目之間的規則產生到各平台的設定程式碼。產生結果已提交到儲存庫，一般建置不會執行，CI 以 `--check` 檢查是否過期。`settings-search.py` 以同樣方式產生 macOS 設定視窗的搜尋清單。
+`settings-rules.py` 將設定項目之間的規則產生到各平台的設定程式碼。產生結果已提交到儲存庫，一般建置不會執行，CI 以 `--check` 檢查是否過期。`settings-search.py` 以同樣方式產生 macOS 設定視窗的搜尋清單，`licenses.py` 則從 `THIRD_PARTY_NOTICES.md` 產生設定視窗的授權內容。
 
 來源：[tools/compile-lexicon.py:11-71]() [tools/fetch-contributors.py:101-169]() [platforms/macos/build.sh:89-93]() [platforms/linux/CMakeLists.txt:217-221]() [tools/settings-rules.py:9-48]() [tools/settings-search.py:1-16]()
 

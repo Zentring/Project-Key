@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "model/InputMacro.h"
 #include "model/Lexicon.h"
 #include "model/Reading.h"
 
@@ -269,7 +270,7 @@ double LatticeDecoder::Walk::softUserBoost(int previous, const Choice& choice) c
 }
 
 void LatticeDecoder::Walk::addWord(const LatticeNode& node, const std::string& value, double unigramScore,
-                                   bool applyReadingPrior, size_t index) {
+                                   bool applyReadingPrior, size_t index, bool isMacro) {
   Lexicon& lexicon = *decoder_.lexicon_;
   const size_t start = node.start, length = node.length;
   if (node.unitCount >= 2 && !node.punctuation && !node.overridden && !lexicon.isJapanese()) {
@@ -303,7 +304,7 @@ void LatticeDecoder::Walk::addWord(const LatticeNode& node, const std::string& v
   }
   const UnigramTerms terms = unigramTerms(unigramScore);
   choices_.push_back({start, length, node.unitCount, &node, surfaceId(value), id, unigramScore, terms.term, terms.noPairScore,
-                      readingBonus, {}, std::move(chars), rare});
+                      readingBonus, {}, std::move(chars), rare, isMacro});
   if (lattice_.label) choices_.back().label = lattice_.label(node.reading, spelling(choices_.back()));
 }
 
@@ -335,6 +336,7 @@ void LatticeDecoder::Walk::addRememberedWords(const LatticeNode& node, size_t un
   }
   if (remembered.empty()) return;
   for (size_t k = unigramCount; k < unigrams.size(); k++) {
+    if (IsMacro(unigrams[k].rawValue())) continue;
     if (remembered.count(unigrams[k].value())) {
       addWord(node, unigrams[k].value(), unigrams[k].score(), /*applyReadingPrior=*/true, k);
     }
@@ -365,7 +367,7 @@ void LatticeDecoder::Walk::addSandhiWords(const LatticeNode& node, size_t unigra
 void LatticeDecoder::Walk::addWords() {
   if (lattice_.allowPickExtension) {
     for (const LatticeNode& node : lattice_.nodes) {
-      if (node.overridden) {
+      if (node.overridden && !node.overrideMacro) {
         picks_.push_back({node.start, node.length, DecodeCodePoints(node.overrideValue), node.overrideLift});
       }
     }
@@ -381,20 +383,35 @@ void LatticeDecoder::Walk::addWords() {
     if (!node.punctuation && node.unitCount == 1 && !singleEndingAt_[end]) singleEndingAt_[end] = &node;
 
     if (node.overridden) {
-      addWord(node, node.overrideValue, node.overrideScore, /*applyReadingPrior=*/false);
+      addWord(node, node.overrideValue, node.overrideScore, /*applyReadingPrior=*/false, SIZE_MAX, node.overrideMacro);
       continue;
     }
     const auto& unigrams = node.unigrams();
     if (onlyUnigrams) {
-      if (!unigrams.empty()) addWord(node, unigrams[0].value(), unigrams[0].score(), /*applyReadingPrior=*/false);
+      bool added = false;
+      for (const auto& unigram : unigrams) {
+        if (IsMacro(unigram.rawValue())) continue;
+        addWord(node, unigram.value(), unigram.score(), /*applyReadingPrior=*/false);
+        added = true;
+        break;
+      }
+      if (!added && node.unitCount == 1 && !unigrams.empty()) {
+        addWord(node, unigrams[0].value(), unigrams[0].score(), /*applyReadingPrior=*/false, 0, /*isMacro=*/true);
+      }
       continue;
     }
-    const size_t unigramCount = std::min(kWordsPerNode, unigrams.size());
-    for (size_t k = 0; k < unigramCount; k++) {
-      addWord(node, unigrams[k].value(), unigrams[k].score(), /*applyReadingPrior=*/true, k);
+    const size_t choicesBefore = choices_.size();
+    size_t added = 0, scanned = 0;
+    for (; scanned < unigrams.size() && added < kWordsPerNode; scanned++) {
+      if (IsMacro(unigrams[scanned].rawValue())) continue;
+      addWord(node, unigrams[scanned].value(), unigrams[scanned].score(), /*applyReadingPrior=*/true, scanned);
+      added++;
     }
-    addRememberedWords(node, unigramCount);
-    addSandhiWords(node, unigramCount);
+    addRememberedWords(node, scanned);
+    addSandhiWords(node, scanned);
+    if (choices_.size() == choicesBefore && node.unitCount == 1 && !unigrams.empty()) {
+      addWord(node, unigrams[0].value(), unigrams[0].score(), /*applyReadingPrior=*/false, 0, /*isMacro=*/true);
+    }
   }
 }
 
@@ -408,6 +425,7 @@ int LatticeDecoder::Walk::addProposal(int like, const std::string& value, double
   word.noPairScore = terms.noPairScore;
   word.readingBonus = word.node->extraPenalty;
   word.rareReading = word.unitCount == 1 && decoder_.lexicon_->readingPrior(word.node->reading, value).rare;
+  word.macro = false;
   word.states.clear();
   if (!word.chars.empty()) word.chars = DecodeCodePoints(value);
   choices_.push_back(std::move(word));

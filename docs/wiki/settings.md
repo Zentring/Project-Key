@@ -1,6 +1,6 @@
 # 設定與儲存
 
-設定的名稱與預設值由引擎定義，各平台負責保存與顯示；個人詞庫與學習紀錄則使用另一套共用的檔案格式。本頁說明兩者的位置、變更生效的時機，以及檔案的保護方式。
+設定的名稱與預設值由引擎定義，各平台負責保存與顯示；個人詞庫與學習紀錄則使用另一套共用的檔案格式。
 
 ## 共用設定定義
 
@@ -34,15 +34,18 @@ macOS 另將 `CandidatePosition` 的預設值改為 1；iOS 固定使用 1，並
 
 ## 設定介面的一致性
 
-各平台使用自己的介面技術，但下列三類內容由工具產生，避免分別維護：
+各平台使用自己的介面技術，但下列四類內容由工具產生，避免分別維護：
 
 | 工具 | 來源 | 產出 |
 | --- | --- | --- |
 | `tools/settings-rules.py` | `RULES` | 設定之間的顯示條件，寫入 macOS、Linux 與兩套 Windows 設定介面 |
 | `tools/settings-search.py` | `SettingsForm.swift` 的設定列 | macOS 設定搜尋所用的清單 |
 | `tools/ui/generate.py` | `messages.txt` | 繁體中文、簡體中文、英文與日文介面文字 |
+| `tools/licenses.py` | `THIRD_PARTY_NOTICES.md` 與 `LICENSE` | 「關於」頁的授權內容，寫入 `core/data/licenses.json` |
 
 例如 `canOmitTones` 表示有注音整句輸入且未開啟簡拼，四個介面取得相同的判斷式。CI 執行 `settings-rules.py --check`，除了確認產出內容，也比對 Windows 與 iOS 介面的預設值是否與 `Settings.cpp` 一致；`settings-search.py --check` 確認 macOS 清單沒有過期。
+
+授權頁的內容隨程式安裝，不需連線。修改 `THIRD_PARTY_NOTICES.md` 後執行 `tools/licenses.py`；遇到不支援的 Markdown 寫法、缺漏的欄位，或版本與 `MCBOPOMOFO_COMMIT` 等版本檔不一致時，工具會指出行號並停止。CI 以 `licenses.py --check` 確認 `licenses.json` 沒有過期。
 
 簡體中文由 `uconv` 轉換後再依序套用用語對照。產生器會拒絕空白譯文與 `%s` 數量不一致的項目。
 
@@ -120,7 +123,7 @@ Windows 與 macOS 可用 `PROJECTKEY_DATA_DIR` 改變資料夾。
 | --- | --- |
 | `phrases.txt`、`exclude-phrases.txt` | 中文自訂詞與排除詞 |
 | `japanese-phrases.txt`、`japanese-exclude-phrases.txt` | 日文自訂詞與排除詞 |
-| `choices.txt`、`pinyin-choices.txt` | 注音與拼音的選字紀錄 |
+| `choices.txt`、`pinyin-choices.txt` | 注音與日文、拼音的選字紀錄 |
 | `personal.txt` | 已送出文字的連續三字統計 |
 | `typing-stats.txt` | 各鍵次數與最近七天的彙總數字 |
 

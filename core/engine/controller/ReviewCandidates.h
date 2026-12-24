@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,11 +18,13 @@ class ReviewCandidates {
 
   bool empty() const { return words_.empty(); }
   const std::string& selected() const { return words_.at(selection_); }
+  bool selectedMacro() const { return macros_.at(selection_) != 0; }
 
-  void add(const std::string& word, const std::string& original) {
+  void add(const std::string& word, const std::string& original, bool macro = false) {
     if (full() || word.empty() || word.size() > kMaxWordBytes || word == original ||
         std::find(words_.begin(), words_.end(), word) != words_.end()) return;
     words_.push_back(word);
+    macros_.push_back(static_cast<uint8_t>(macro));
   }
 
   bool full() const { return words_.size() == kMaxChoices; }
@@ -82,6 +85,7 @@ class ReviewCandidates {
   size_t pageStart() const { return selection_ / width_ * width_; }
 
   std::vector<std::string> words_;
+  std::vector<uint8_t> macros_;
   size_t selection_ = 0;
 };
 

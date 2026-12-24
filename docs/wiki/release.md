@@ -1,6 +1,6 @@
 # 發行與更新
 
-推送版本標籤後，GitHub Actions 會建置所有桌面平台、建立 GitHub Release，再更新各套件管理來源。安裝後的輸入法會定期檢查新版本，模型則有獨立的發行與更新方式。本頁說明這些流程與各階段的驗證。
+推送版本標籤後，GitHub Actions 會建置所有桌面平台、建立 GitHub Release，再更新各套件管理來源。安裝後的輸入法會定期檢查新版本，模型則有獨立的發行與更新方式。
 
 ## 發行流程
 
@@ -51,7 +51,7 @@ macOS 以 `--require-models` 建置，缺少模型就會失敗。應用程式會
 
 `release` 工作產生 `SHA256SUMS`，並在發行說明後方附上安裝檔與雜湊的表格。`distribution/release-notes/<標籤>.md` 存在時使用該檔案，否則由 GitHub 依 commit 產生。
 
-設定程式顯示的貢獻者名單在各建置工作中產生，不在標籤的原始碼內。openSUSE 工作因此另外打包 `contributors.tar.gz` 附在 Release，供 `install.sh` 與 Homebrew formula 從原始碼建置時使用。它列入 `SHA256SUMS`，但不出現在發行說明的表格。
+設定程式顯示的貢獻者名單在各建置工作中產生，不在標籤的原始碼內。所以 openSUSE 工作會另外打包 `contributors.tar.gz` 附在 Release，供 `install.sh` 與 Homebrew formula 從原始碼建置時使用。它列入 `SHA256SUMS`，但不出現在發行說明的表格。
 
 來源：[.github/workflows/release.yml:62-277]() [.github/workflows/release.yml:334-385]() [platforms/macos/package.sh:1-44]()
 
@@ -106,7 +106,7 @@ macOS 使用 Sparkle 檢查更新，但關閉自動檢查與自動安裝。更�
 
 ## 模型發行
 
-中文模型以 `models-YYYY-MM-DD` 標籤單獨發行，並設為 pre-release。GitHub 的「最新版本」因此不會指向模型，不會影響程式更新檢查。更換程式內附模型時，要同時修改 `fetch-models.sh` 的標籤與 `models.sha256`。
+中文模型以 `models-YYYY-MM-DD` 標籤單獨發行，並設為 pre-release。這樣 GitHub 的「最新版本」不會指向模型，也不會影響程式更新檢查。更換程式內附模型時，要同時修改 `fetch-models.sh` 的標籤與 `models.sha256`。
 
 Windows 與 Linux 的設定程式可以下載較新的模型，不必更新程式。下載內容先放進 `<日期>.partial`，核對後最後寫入 `models-version.txt`，再改名為日期。引擎只接受資料夾名稱與版本檔相同的內容，未完成的下載不會被載入。
 

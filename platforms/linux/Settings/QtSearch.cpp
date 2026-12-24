@@ -14,20 +14,16 @@
 
 namespace {
 
-// The settings the search finds, and FindSettings's list of them.
-struct SearchedSettings {
-  struct Setting {
-    QString title;
-    int page;
-    QWidget* control;
-  };
-  std::vector<Setting> settings;
-  std::string lines;
+struct SearchedSetting {
+  QString title;
+  int page;
+  QWidget* control;
+  std::string line;  // as FindSettings takes it
 };
 
 // What the pages' forms have, once they are filled and before TranslateWindow changes their text.
-SearchedSettings ListSettings(const std::vector<QScrollArea*>& pages, const std::vector<const char*>& pageTitles) {
-  std::vector<SearchedSettings::Setting> settings;
+std::vector<SearchedSetting> ListSettings(const std::vector<QScrollArea*>& pages, const std::vector<const char*>& pageTitles) {
+  std::vector<SearchedSetting> settings;
   std::vector<std::vector<std::string>> lines;
   for (size_t page = 0; page < pages.size(); page++) {
     for (auto* form : pages[page]->widget()->findChildren<QFormLayout*>()) {
@@ -56,17 +52,17 @@ SearchedSettings ListSettings(const std::vector<QScrollArea*>& pages, const std:
         }
         if (QVariant more = control->property("searchOptions"); more.isValid()) line.push_back(more.toString().toStdString());
         lines.push_back(line);
-        settings.push_back({title, static_cast<int>(page), control});
+        settings.push_back({title, static_cast<int>(page), control, {}});
       }
     }
   }
-  std::string list;
-  for (const auto& line : lines) list += ProjectKey::SettingLine(line);
-  return {settings, list};
+  for (size_t i = 0; i < settings.size(); i++) settings[i].line = ProjectKey::SettingLine(lines[i]);
+  return settings;
 }
 
 // Goes to a setting's page and marks the setting there for a moment.
-void OpenSetting(QListWidget* sidebar, const std::vector<QScrollArea*>& pages, const SearchedSettings::Setting& setting) {
+void OpenSetting(QListWidget* sidebar, const std::vector<QScrollArea*>& pages, const SearchedSetting& setting) {
+  sidebar->setCurrentItem(nullptr);  // so that the page shows again over one of 授權's
   for (int i = 0; i < sidebar->count(); i++) {
     QVariant page = sidebar->item(i)->data(Qt::UserRole);
     if (page.isValid() && page.toInt() == setting.page) sidebar->setCurrentRow(i);
@@ -86,7 +82,7 @@ void OpenSetting(QListWidget* sidebar, const std::vector<QScrollArea*>& pages, c
 }  // namespace
 
 void AddSearch(QVBoxLayout* side, QListWidget* sidebar, const std::vector<QScrollArea*>& pages, const std::vector<const char*>& pageTitles) {
-  const SearchedSettings searched = ListSettings(pages, pageTitles);
+  const std::vector<SearchedSetting> searched = ListSettings(pages, pageTitles);
   auto* search = new QLineEdit;
   search->setObjectName("search");
   search->setClearButtonEnabled(true);
@@ -101,9 +97,17 @@ void AddSearch(QVBoxLayout* side, QListWidget* sidebar, const std::vector<QScrol
   side->addWidget(none, 1);
   QObject::connect(search, &QLineEdit::textChanged, results, [=](const QString& query) {
     results->clear();
-    for (size_t found : ProjectKey::FindSettings(query.toStdString(), searched.lines)) {
-      const SearchedSettings::Setting& setting = searched.settings[found];
-      if (setting.control->isHidden()) continue;  // it applies only with another setting on
+    // Without those that apply only with another setting on: an exact match among them would leave out the near ones.
+    std::vector<size_t> shown;
+    std::string lines;
+    for (size_t i = 0; i < searched.size(); i++) {
+      if (searched[i].control->isHidden()) continue;
+      shown.push_back(i);
+      lines += searched[i].line;
+    }
+    for (size_t line : ProjectKey::FindSettings(query.toStdString(), lines)) {
+      const size_t found = shown[line];
+      const SearchedSetting& setting = searched[found];
       auto* item = new QListWidgetItem(
           QString("%1\n%2").arg(Interface::Tr(setting.title.toUtf8().constData()), Interface::Tr(pageTitles[setting.page])), results);
       item->setData(Qt::UserRole, static_cast<int>(found));
@@ -114,7 +118,7 @@ void AddSearch(QVBoxLayout* side, QListWidget* sidebar, const std::vector<QScrol
     none->setVisible(searching && !results->count());
   });
   auto open = [=](QListWidgetItem* item) {
-    OpenSetting(sidebar, pages, searched.settings[item->data(Qt::UserRole).toInt()]);
+    OpenSetting(sidebar, pages, searched[item->data(Qt::UserRole).toInt()]);
   };
   QObject::connect(results, &QListWidget::itemClicked, open);
   QObject::connect(results, &QListWidget::itemActivated, open);

@@ -895,7 +895,7 @@ std::vector<Formosa::Gramambular2::LanguageModel::Unigram> Lexicon::getUnigrams(
   }
   for (size_t i = 0; juche_ && i < unigrams.size(); i++) {
     const std::string& raw = unigrams[i].rawValue();
-    if (!raw.starts_with(kMacroPrefix) || !(raw.ends_with("_MEDIUM_JAPANESE") || raw.ends_with("_YEAR_JAPANESE"))) continue;
+    if (!IsMacro(raw) || !(raw.ends_with("_MEDIUM_JAPANESE") || raw.ends_with("_YEAR_JAPANESE"))) continue;
     std::string macro = raw.substr(0, raw.size() - std::string_view("JAPANESE").size()) + "JUCHE";
     std::string value = convertMacro(macro);
     if (value == macro) continue;

@@ -107,6 +107,7 @@ class PinyinComposer final : public IComposer {
     std::string text;
     std::string reading;
     std::vector<size_t> sylEnds;  // atom end offsets for each syllable in the locked word
+    bool isMacro = false;
   };
 
   struct SyllableSpan {
@@ -128,6 +129,7 @@ class PinyinComposer final : public IComposer {
     std::vector<size_t> syllableEnds;
     bool isSpecial = false;
     bool isFuzzy = false;
+    bool isMacro = false;
   };
 
   struct UndoEntry {

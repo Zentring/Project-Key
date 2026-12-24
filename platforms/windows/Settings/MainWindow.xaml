@@ -18,14 +18,25 @@
     </Grid>
     <!-- The pages in a pane as in the Settings app; their runs as on macOS, set apart by separators. -->
     <NavigationView x:Name="Pages" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="190" IsBackButtonVisible="Collapsed"
-                    IsPaneToggleButtonVisible="False" IsSettingsVisible="False" AlwaysShowHeader="True" Header="中文"
-                    SelectionChanged="OnPage">
+                    IsPaneToggleButtonVisible="False" IsSettingsVisible="False" AlwaysShowHeader="True"
+                    SelectionChanged="OnPage" ItemInvoked="OnPageInvoked">
       <NavigationView.Resources>
         <!-- Align the page title with PageHost's 24px horizontal padding and give breathing room above the first card. -->
         <Thickness x:Key="NavigationViewHeaderMargin">24,24,24,16</Thickness>
         <Thickness x:Key="NavigationViewMinimalHeaderMargin">24,24,24,16</Thickness>
         <x:Double x:Key="SettingsCardWrapThreshold">400</x:Double>
       </NavigationView.Resources>
+      <!-- The title of 關於's sub pages; the pane's pages have their names instead (ShowPage). -->
+      <NavigationView.Header>
+        <BreadcrumbBar x:Name="Breadcrumb" ItemClicked="OnCrumb">
+          <BreadcrumbBar.Resources>
+            <x:Double x:Key="BreadcrumbBarItemThemeFontSize">28</x:Double>
+            <x:Double x:Key="BreadcrumbBarChevronFontSize">14</x:Double>
+            <Thickness x:Key="BreadcrumbBarChevronPadding">10,6,10,0</Thickness>
+            <FontWeight x:Key="BreadcrumbBarItemFontWeight">SemiBold</FontWeight>
+          </BreadcrumbBar.Resources>
+        </BreadcrumbBar>
+      </NavigationView.Header>
       <NavigationView.AutoSuggestBox>
         <AutoSuggestBox x:Name="SearchBox" QueryIcon="Find" UpdateTextOnSelect="False" TextChanged="OnSearch" GotFocus="OnSearchFocus" QuerySubmitted="OpenSetting">
           <AutoSuggestBox.ItemTemplate>
@@ -76,7 +87,7 @@
         <NavigationViewItem x:Name="Localized15" Content="更新" Tag="UpdatesPage">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE896;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
-        <NavigationViewItem x:Name="Localized16" Content="關於" Tag="AboutPage">
+        <NavigationViewItem x:Name="AboutItem" Content="關於" Tag="AboutPage">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE946;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
       </NavigationView.MenuItems>
@@ -230,8 +241,16 @@
               <x:String>Ctrl</x:String>
             </ComboBox>
           </tk:SettingsCard>
-          <tk:SettingsCard x:Name="HalfWidthPunctuationCard" Header="半形標點">
-            <ToggleSwitch x:Name="HalfWidthPunctuation" OffContent="關閉" OnContent="開啟" />
+          <tk:SettingsCard x:Name="HalfWidthPunctuationCard" Header="標點寬度" Description="中文模式的標點打成全形或半形；選「自訂」可逐個指定">
+            <ComboBox x:Name="HalfWidthPunctuation" MinWidth="160">
+              <ComboBoxItem x:Name="FullWidthMarksItem" Content="全形" />
+              <ComboBoxItem x:Name="HalfWidthMarksItem" Content="半形" />
+              <ComboBoxItem x:Name="CustomMarksItem" Content="自訂" />
+            </ComboBox>
+          </tk:SettingsCard>
+          <tk:SettingsCard x:Name="HalfWidthMarksCard" Header="自訂標點寬度" Description="點標點切換：底色填滿是全形，只填左半是半形"
+                           Visibility="Collapsed" ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
+            <StackPanel x:Name="HalfWidthMarks" />
           </tk:SettingsCard>
           <tk:SettingsCard x:Name="BackslashKeyCard" Header="\ 鍵輸入反斜線">
             <ToggleSwitch x:Name="BackslashKey" OffContent="關閉" OnContent="開啟" />
@@ -535,10 +554,10 @@
             <TextBlock x:Name="Version" IsTextSelectionEnabled="True" />
           </tk:SettingsCard>
           <tk:SettingsCard x:Name="WelcomeCard" Header="歡迎視窗">
-            <Button x:Name="OpenWelcomeBtn" Click="OnOpenWelcome" Content="開啟" />
+            <Button x:Name="OpenWelcomeBtn" Click="OnOpenWelcome" Content="顯示" />
           </tk:SettingsCard>
           <tk:SettingsCard x:Name="WhatsNewCard" Header="更新摘要">
-            <Button x:Name="OpenWhatsNewBtn" Click="OnOpenWhatsNew" Content="開啟" />
+            <Button x:Name="OpenWhatsNewBtn" Click="OnOpenWhatsNew" Content="顯示" />
           </tk:SettingsCard>
           <Button x:Name="DiagnosticsButton" Click="ShowDiagnostics" />
           <tk:SettingsCard Header="GitHub">
@@ -550,8 +569,8 @@
           <tk:SettingsCard x:Name="PrivacyPolicyCard" Header="隱私權政策">
             <HyperlinkButton Content="PRIVACY.md" NavigateUri="https://github.com/KoukeNeko/Project-Key/blob/main/PRIVACY.md" />
           </tk:SettingsCard>
-          <tk:SettingsCard x:Name="Translated68" Header="授權">
-            <TextBlock Text="MITNC-1.0" />
+          <tk:SettingsCard x:Name="LicensesCard" Header="授權" Description="Project Key 與所用軟體、詞庫、模型的授權條文" IsClickEnabled="True" Click="OnOpenLicenses">
+            <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="MITNC-1.0" />
           </tk:SettingsCard>
           <tk:SettingsCard x:Name="Translated69" Header="引擎與詞庫">
             <HyperlinkButton Content="McBopomofo" NavigateUri="https://github.com/openvanilla/McBopomofo" />
@@ -593,6 +612,7 @@
             <Button x:Name="Restore" Click="OnRestore" Content="恢復…" />
           </tk:SettingsCard>
         </StackPanel>
+        <StackPanel x:Name="LicensesPage" Spacing="4" Visibility="Collapsed" />
       </Grid>
       </ScrollViewer>
     </NavigationView>

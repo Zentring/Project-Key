@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "common/Utf8.h"
+#include "model/InputMacro.h"
 #include "model/LatticeWalk.h"
 #include "model/Lexicon.h"
 #include "model/SentenceRerank.h"
@@ -275,6 +276,7 @@ void LatticeDecoder::rankCandidates(Walk& walk, size_t i, const std::vector<bool
   const auto& unigrams = node.unigrams();
   auto rank = [&](size_t from, size_t to) {
     for (size_t k = from; k < std::min(to, unigrams.size()); k++) {
+      if (IsMacro(unigrams[k].rawValue())) continue;
       const std::string& value = unigrams[k].value();
       if (value == text) continue;
       InlineChars chars = scoresChars() ? DecodeCodePoints(value) : InlineChars{};
@@ -316,7 +318,7 @@ void LatticeDecoder::rankCandidates(Walk& walk, size_t i, const std::vector<bool
     }
   }
   SortCandidates(lexicon, node.reading, node.overridden, words);
-  out.segments.push_back({text, node.reading, choice.start, choice.length, doubtful, node.overridden});
+  out.segments.push_back({text, node.reading, choice.start, choice.length, doubtful, node.overridden, choice.macro});
   std::vector<std::string>& order = out.segmentWords.emplace_back();
   if (!node.punctuation) {
     for (auto& [score, value] : words) order.push_back(std::move(value));

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <adwaita.h>
+#include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
 
 #include <map>
@@ -69,6 +70,10 @@ GtkWidget* AddOnRow(const AddOn& addOn);
 // GtkLearning.cpp
 void ShowLearningRecords(GtkWidget* parent);
 
+// GtkLicenses.cpp
+// 關於's 授權, which opens its pages over the settings.
+GtkWidget* LicensesRow();
+
 // GtkSearch.cpp
 // Puts the search in sidebar, over scroll with the list of the stack's pages. Call it before TranslateWidgets.
 void AddSearch(AdwToolbarView* sidebar, GtkWidget* scroll, GtkListBox* pages, GtkStack* stack);
@@ -80,4 +85,6 @@ void ActivateWelcome(GtkApplication* app);
 void ActivateWhatsNew(GtkApplication* app);
 
 // Gtk.cpp
+// Back from 授權's pages to the settings' in the window that widget, one of their own, is in.
+void ShowSettings(GtkWidget* widget);
 void RefreshEnabledAround(GtkWidget* widget);

@@ -69,7 +69,7 @@ fi
 xcrun swiftc -c -O -parse-as-library -module-name ProjectKeyStorage -target "$(uname -m)-apple-macos13.0" Sources/Storage.swift -o "$BUILD/Storage.o"
 xcrun swiftc -c -O -wmo -parse-as-library -module-name ProjectKey -target "$(uname -m)-apple-macos13.0" \
   -import-objc-header Sources/SettingsWindow.h -emit-objc-header-path $BUILD/ProjectKey-Swift.h \
-  Sources/SettingsForm.swift Sources/WelcomeForm.swift -o $BUILD/SettingsForm.o
+  Sources/SettingsForm.swift Sources/LicensesForm.swift Sources/WelcomeForm.swift -o $BUILD/SettingsForm.o
 STORAGE_LINK="$BUILD/Storage.o -framework Security -framework CryptoKit -L$(xcrun --show-sdk-path)/usr/lib/swift -L$(dirname "$(xcrun -f swiftc)")/../lib/swift/macosx -Wl,-rpath,/usr/lib/swift"
 
 rm -rf "$APP"
@@ -83,6 +83,7 @@ cp Resources/icon.tiff Resources/AppIcon.icns "$MCB/Source/Data/data.txt" "$APP/
 cp ../linux/fcitx-projectkey.svg "$APP/Contents/Resources/"  # the icon, drawn by the welcome window
 cp -R Resources/*.lproj "$APP/Contents/Resources/"
 cp "$MCB/LICENSE.txt" "$APP/Contents/Resources/McBopomofo-LICENSE.txt"
+cp ../../THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"  # the notices of what is linked in, as their licenses ask
 cp ../../core/data/emoji.txt ../../core/data/EMOJI-NOTICE.txt "$APP/Contents/Resources/"  # the emoji, and the license of their annotations
 cp ../../core/data/english-words.txt ../../core/data/SCOWL-LICENSE.txt "$APP/Contents/Resources/"  # the English words typed among Zhuyin, and their license
 cp ../../core/data/TSCharacters.txt ../../core/data/OPENCC-LICENSE.txt "$APP/Contents/Resources/"  # OpenCC's table for 簡體中文, and its license
@@ -92,7 +93,7 @@ else
   echo "no core/data/contributors: building without the contributor list (run tools/fetch-contributors.py)"
 fi
 cp -R ../../core/data/mixed-words "$APP/Contents/Resources/"  # Taiwan mixed words & official casing
-cp ../../core/data/changelog.json "$APP/Contents/Resources/"  # Traditional Chinese changelog
+cp ../../core/data/changelog.json ../../core/data/licenses.json "$APP/Contents/Resources/"  # the settings window's 更新摘要 and 授權
 # From tools/bigram-trainer: the dictionary with the words McBopomofo lacks, replacing
 # McBopomofo's, and the context ranking model; the app falls back to unigrams without it.
 if [ -f "$TRAINED/data.txt" ]; then cp "$TRAINED/data.txt" "$APP/Contents/Resources/"; fi
@@ -124,7 +125,7 @@ done
 if [ -d ../../core/data/contributors ]; then
   cp -R ../../core/data/contributors "$SETTINGS/Contents/Resources/"
 fi
-cp ../../core/data/changelog.json "$SETTINGS/Contents/Resources/"
+cp ../../core/data/changelog.json ../../core/data/licenses.json "$SETTINGS/Contents/Resources/"
 cp Resources/AppIcon.icns ../linux/fcitx-projectkey.svg "$SETTINGS/Contents/Resources/"
 # shellcheck disable=SC2086
 codesign --force $SIGN --entitlements Resources/SettingsApp/ProjectKeySettings.entitlements "$SETTINGS"

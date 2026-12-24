@@ -685,6 +685,10 @@ void Controller::forgetSelectedLearned() {
     client_.beep();
     return;
   }
+  if (japanese_ && env_.japaneseUserModel) {  // it holds the pick too, and would type it again
+    *env_.japaneseUserModel = *NewUserModel();
+    composer_->setUserChoices(env_.userChoices);
+  }
   if (!isRoman && romanized()) env_.pinyinUserChoicesDirty = true;
   else env_.userChoicesDirty = true;
   SaveUserChoices(env_, /*force=*/true);
@@ -896,25 +900,33 @@ void Controller::pick(int index, bool moveOn) {
   std::optional<Segment> segment = activeSegment();
   if (segment && index == readingIndex_) {
     // The grid holds only words, so the Zhuyin goes in with the rest of the composition, ending it.
-    std::string before, after;
+    std::string before, after, learnBefore, learnAfter;
     for (const Segment& other : composer_->segments()) {
       if (other.start + other.length <= segment->start) {
         before += other.text;
+        learnBefore += other.macro ? " " : other.text;
       } else if (other.start >= segment->start + segment->length) {
         after += other.text;
+        learnAfter += other.macro ? " " : other.text;
       } else {
         // A phrase the chosen part is inside keeps its characters before and after that part.
         // shortcut: a phrase without one character per syllable drops them; such phrases are rare.
-        std::u16string text = ToUtf16(other.text);
-        if (text.size() != other.length) continue;
+        std::u16string segText = ToUtf16(other.text);
+        if (segText.size() != other.length) continue;
         size_t end = segment->start + segment->length;
-        if (other.start < segment->start) before += ToUtf8(text.substr(0, segment->start - other.start));
-        if (other.start + other.length > end) after += ToUtf8(text.substr(end - other.start));
+        if (other.start < segment->start) {
+          before += ToUtf8(segText.substr(0, segment->start - other.start));
+          learnBefore += other.macro ? " " : ToUtf8(segText.substr(0, segment->start - other.start));
+        }
+        if (other.start + other.length > end) {
+          after += ToUtf8(segText.substr(end - other.start));
+          learnAfter += other.macro ? " " : ToUtf8(segText.substr(end - other.start));
+        }
       }
     }
     std::string text = before + candidates_[index] + after;
     sendComposed(text);
-    learn(text);
+    learn(learnBefore + candidates_[index] + learnAfter);
     composer_->clear();
     choosing_ = false;
     hidePanel();
@@ -926,6 +938,10 @@ void Controller::pick(int index, bool moveOn) {
     uint64_t beforeVer = activeChoices ? activeChoices->version() : 0;
     if (std::string reading = japanese_ ? composer_->readingOf(*segment, candidates_[index]) : ""; !reading.empty()) {
       pickedLength = IComposer::SyllableCount(reading);
+    }
+    // Asked at the pick: the settings can change while the composition is open.
+    if (auto* kana = japaneseComposer()) {
+      kana->setLearning(personal_ && !privateJapanese() && env_.settings->flag(Setting::kRememberChoices));
     }
     composer_->choose(*segment, candidates_[index], choosesFromEnd(segment->start));
     if (activeChoices && activeChoices->version() != beforeVer) {
@@ -948,7 +964,7 @@ void Controller::pick(int index, bool moveOn) {
   } else {
     choosing_ = false;
     // With numbered words, choosing the last one is the end of the sentence, as in other 拼音 IMEs.
-    if (digitsPick() && choosingPrefix() && !openSegment()) commitText(composer_->text());
+    if (digitsPick() && choosingPrefix() && !openSegment()) commitText(composer_->text(), learningText(composer_->segments()));
     else refresh();
   }
 }

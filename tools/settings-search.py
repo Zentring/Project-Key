@@ -74,10 +74,11 @@ def row_of(i):
     """The lines of the row whose title is on line `i`."""
     line = lines[i]
     if "keyboard(" in line:
-        return [line, *(f'Text("{name}")' for name in layouts)]
+        same = ["與繁體相同"] if "inherit: true" in line else []
+        return [line, *(f'Text("{name}")' for name in [*same, *layouts])]
     if line.strip().startswith("SettingTitle("):
         return [lines[k] for k in block(next(k for k in range(i, 0, -1)
-                                             if re.match(r"\s*(Toggle|Picker|LabeledContent)\b", lines[k]) and indent(lines[k]) < indent(line)))]
+                                             if re.match(r"\s*(Toggle|Picker|LabeledContent|LicenseRow)\b", lines[k]) and indent(lines[k]) < indent(line)))]
     if line.endswith("{"):
         return [lines[k] for k in block(i)]
     if line.endswith(","):  # a call over several lines

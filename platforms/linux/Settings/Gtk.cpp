@@ -26,11 +26,16 @@ void ToggleChanged(GtkWidget* toggle, GParamSpec*, gpointer key) {
   if (!refused) Unsaved(GTK_WIDGET(toggle));
 }
 
-// The row keeps the index last saved as its "saved" data.
+// Whether a drop-down or combo row shows the index last saved, its "saved" data: translating its names
+// (TranslateWidgets) notifies of the selection too, with nothing to save.
+bool ShowsSaved(gpointer choice, guint index) {
+  return index == GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(choice), "saved"));
+}
+
 void ChoiceChanged(AdwComboRow* combo, GParamSpec*, gpointer data) {
   const Row* row = static_cast<const Row*>(data);
   guint index = adw_combo_row_get_selected(combo);
-  if (index >= row->values.size()) return;
+  if (index >= row->values.size() || ShowsSaved(combo, index)) return;
   bool refused = TurnsOffLastLanguage(row->key, row->values[index], ConfigText);
   if (!refused && WriteConfig(row->key, row->values[index])) {
     g_object_set_data(G_OBJECT(combo), "saved", GUINT_TO_POINTER(index));
@@ -67,7 +72,9 @@ void RefreshEnabled(Gated* gated) {
   };
   for (const auto& [row, widget] : gated->rows) {
     gtk_widget_set_sensitive(widget, RowEnabled(*row, value));
-    if (row->kind == Row::kToggle || row->kind == Row::kChoice) gtk_widget_set_visible(widget, ShowRow(*row, value));
+    if (row->kind == Row::kToggle || row->kind == Row::kChoice || row->kind == Row::kWidthMarks) gtk_widget_set_visible(widget, ShowRow(*row, value));
+    if (row->kind == Row::kWidthMarks)
+      gtk_widget_set_visible(GTK_WIDGET(g_object_get_data(G_OBJECT(widget), "control-note")), value("ControlPunctuation") == "Ctrl");
     if (row->kind == Row::kToggle && row->key && strcmp(row->key, "ZhuyinToEnglish") == 0) {
       if (const char* detail = RowDetail(*row, value)) {
         g_object_set_data_full(G_OBJECT(widget), "source-subtitle", g_strdup(detail), g_free);
@@ -79,6 +86,10 @@ void RefreshEnabled(Gated* gated) {
 }
 
 }  // namespace
+
+void ShowSettings(GtkWidget* widget) {
+  adw_navigation_view_pop_to_tag(ADW_NAVIGATION_VIEW(gtk_widget_get_ancestor(widget, ADW_TYPE_NAVIGATION_VIEW)), "settings");
+}
 
 // After a download or removal on widget's row: its window's rows again, as some show only with both speech models (ShowRow).
 void RefreshEnabledAround(GtkWidget* widget) {
@@ -112,7 +123,7 @@ void ShowLayouts(GtkDropDown* method, guint chosen, guint selected, const Row* r
 void MethodChanged(GtkDropDown* method, GParamSpec*, gpointer data) {
   const Row* row = static_cast<const Row*>(data);
   guint chosen = gtk_drop_down_get_selected(method);
-  if (chosen >= row->methods->size()) return;
+  if (chosen >= row->methods->size() || ShowsSaved(method, chosen)) return;
   if (WriteConfig(row->key, row->methods->at(chosen).values.front())) return ShowLayouts(method, chosen, 0, row);
   g_signal_handlers_block_by_func(method, reinterpret_cast<gpointer>(MethodChanged), data);
   gtk_drop_down_set_selected(method, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(method), "saved")));
@@ -125,7 +136,7 @@ void LayoutChanged(GtkDropDown* layout, GParamSpec*, gpointer data) {
   auto* method = GTK_DROP_DOWN(g_object_get_data(G_OBJECT(layout), "method"));
   const std::vector<const char*>& values = row->methods->at(gtk_drop_down_get_selected(method)).values;
   guint selected = gtk_drop_down_get_selected(layout);
-  if (selected >= values.size()) return;
+  if (selected >= values.size() || ShowsSaved(layout, selected)) return;
   if (WriteConfig(row->key, values[selected])) {
     g_object_set_data(G_OBJECT(layout), "saved", GUINT_TO_POINTER(selected));
     return;
@@ -323,6 +334,152 @@ GtkWidget* ThemeColorRow(const Row& row, const std::string& choice, const std::s
   return theme->widget;
 }
 
+// 自訂標點寬度: under its row, a button for each mark, shaded for full-width and on the left half only for
+// half-width, as the mode badge draws 全半形.
+struct MarkButton {
+  GtkWidget* button;
+  int mark;  // of kWidthMarks
+  size_t character;
+};
+
+struct WidthMarks {
+  GtkWidget* row;
+  int half;  // Setting::kHalfWidthMarks
+  std::vector<MarkButton> marks{};
+  GtkWidget* all[2][2]{};  // each of kMarkGroups' 全部全形 and 全部半形
+};
+
+int SavedMarks(const std::string& saved) { return saved.empty() ? kDefaultHalfWidthMarks : std::atoi(saved.c_str()); }
+
+// A button takes the text on it as its name over a label given here, until that relation is gone.
+void NameButton(GtkWidget* button, const std::string& name) {
+  gtk_accessible_reset_relation(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, name.c_str(), -1);
+}
+
+void ShowMarks(WidthMarks* widths) {
+  for (const auto& [button, mark, character] : widths->marks) {
+    bool half = widths->half >> mark & 1;
+    (half ? gtk_widget_add_css_class : gtk_widget_remove_css_class)(button, "half");
+    GtkWidget* label = gtk_button_get_child(GTK_BUTTON(button));
+    gtk_label_set_text(GTK_LABEL(label), WidthMarkCharacter(kWidthMarks[mark], half, character).c_str());
+    std::string name = Interface::Format(half ? "%s：半形" : "%s：全形", Interface::Tr(kWidthMarks[mark][2]));
+    gtk_widget_set_tooltip_text(button, name.c_str());
+    NameButton(button, name);
+  }
+  for (int group = 0; group < 2; group++) {
+    int bits = kMarkGroups[group].bits();
+    gtk_widget_set_sensitive(widths->all[group][0], (widths->half & bits) != 0);
+    gtk_widget_set_sensitive(widths->all[group][1], (widths->half & bits) != bits);
+    for (int half = 0; half < 2; half++) {
+      NameButton(widths->all[group][half],
+                 std::string(Interface::Tr(kMarkGroups[group].title)) + " " + Interface::Tr(half ? "全部半形" : "全部全形"));
+    }
+  }
+}
+
+// A mark's button switches it; a group's, all of its marks. The others stay as saved, maybe by another window.
+void MarksClicked(GtkButton* button, gpointer data) {
+  auto* widths = static_cast<WidthMarks*>(data);
+  int bits = 0;
+  bool toHalf = false;
+  for (const MarkButton& mark : widths->marks) {
+    if (GTK_WIDGET(button) != mark.button) continue;
+    bits = 1 << mark.mark;
+    toHalf = !(widths->half & bits);
+  }
+  for (int group = 0; group < 2; group++) {
+    for (int half = 0; half < 2; half++) {
+      if (GTK_WIDGET(button) != widths->all[group][half]) continue;
+      bits = kMarkGroups[group].bits();
+      toHalf = half;
+    }
+  }
+  int half = SavedMarks(ConfigText("HalfWidthMarks"));
+  half = toHalf ? half | bits : half & ~bits;
+  if (!WriteConfig("HalfWidthMarks", std::to_string(half).c_str())) return Unsaved(widths->row);
+  widths->half = half;
+  ShowMarks(widths);
+}
+
+// The marks' own row, which shows and greys out with the row that names them.
+GtkWidget* WidthMarksRow(GtkWidget* row, const std::string& saved) {
+  // Over Adwaita's button, 10% of the text's color, this makes the 30% of its pressed one.
+  static GtkCssProvider* css = [] {
+    auto* css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css,
+        ".pk-mark { padding: 0; transition: all 150ms ease-out;"
+        " background-image: linear-gradient(alpha(currentColor, 0.22), alpha(currentColor, 0.22));"
+        " background-size: 100% 100%; background-repeat: no-repeat; }"
+        ".pk-mark.half { padding-right: 27px; background-size: 50% 100%; }");
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    return css;
+  }();
+  (void)css;
+  auto* widths = new WidthMarks{row, SavedMarks(saved)};
+  g_object_set_data_full(G_OBJECT(row), "width-marks", widths, +[](gpointer data) { delete static_cast<WidthMarks*>(data); });
+  GtkWidget* column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  for (auto margin : {gtk_widget_set_margin_start, gtk_widget_set_margin_end, gtk_widget_set_margin_top, gtk_widget_set_margin_bottom}) margin(column, 12);
+  for (int group = 0; group < 2; group++) {
+    GtkWidget* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* title = gtk_label_new(kMarkGroups[group].title);
+    gtk_widget_add_css_class(title, "heading");
+    gtk_label_set_xalign(GTK_LABEL(title), 0);
+    gtk_widget_set_hexpand(title, true);
+    gtk_box_append(GTK_BOX(line), title);
+    for (int half = 0; half < 2; half++) {
+      GtkWidget* all = widths->all[group][half] = gtk_button_new_with_label(half ? "全部半形" : "全部全形");
+      gtk_widget_add_css_class(all, "flat");
+      g_signal_connect(all, "clicked", G_CALLBACK(MarksClicked), widths);
+      gtk_box_append(GTK_BOX(line), all);
+    }
+    gtk_box_append(GTK_BOX(column), line);
+    GtkWidget* flow = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), group == 0 ? 8 : 6);  // 符號 on two lines
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 2);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 2);
+    gtk_widget_set_halign(flow, GTK_ALIGN_START);
+    for (int i = kMarkGroups[group].first; i < kMarkGroups[group].last; i++) {
+      for (size_t n = 0; n < std::string_view(kWidthMarks[i][1]).size(); n++) {
+        GtkWidget* label = gtk_label_new("");
+        PangoAttrList* large = pango_attr_list_new();
+        pango_attr_list_insert(large, pango_attr_scale_new(1.4));
+        gtk_label_set_attributes(GTK_LABEL(label), large);
+        pango_attr_list_unref(large);
+        GtkWidget* button = gtk_button_new();
+        gtk_button_set_child(GTK_BUTTON(button), label);
+        gtk_widget_add_css_class(button, "pk-mark");
+        gtk_widget_set_size_request(button, 54, 44);
+        g_signal_connect(button, "clicked", G_CALLBACK(MarksClicked), widths);
+        widths->marks.push_back({button, i, n});
+        gtk_flow_box_append(GTK_FLOW_BOX(flow), button);
+        gtk_widget_set_focusable(gtk_widget_get_parent(button), false);  // the button takes the focus
+      }
+    }
+    gtk_box_append(GTK_BOX(column), flow);
+  }
+  for (const char* text : {kFullWidthOnlyNote, kControlPunctuationNote}) {
+    GtkWidget* note = gtk_label_new(text);
+    gtk_label_set_wrap(GTK_LABEL(note), true);
+    gtk_label_set_xalign(GTK_LABEL(note), 0);
+    gtk_widget_add_css_class(note, "dim-label");
+    gtk_widget_add_css_class(note, "caption");
+    gtk_box_append(GTK_BOX(column), note);
+  }
+  g_object_set_data(G_OBJECT(row), "control-note", gtk_widget_get_last_child(column));
+  g_object_set_data(G_OBJECT(row), "language-refresh", reinterpret_cast<gpointer>(+[](GtkWidget* row) {
+    ShowMarks(static_cast<WidthMarks*>(g_object_get_data(G_OBJECT(row), "width-marks")));
+  }));
+  ShowMarks(widths);
+  GtkWidget* panel = adw_preferences_row_new();
+  gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(panel), false);
+  gtk_widget_set_focusable(panel, false);
+  gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(panel), column);
+  for (const char* property : {"visible", "sensitive"}) g_object_bind_property(row, property, panel, property, G_BINDING_SYNC_CREATE);
+  return panel;
+}
+
 void Activate(GtkApplication* app);
 
 // 恢復原廠設定's answer: the addon's defaults, and with 一併刪除資料 the user's files and choices
@@ -339,8 +496,26 @@ void Restore(AdwAlertDialog*, const char* response, gpointer data) {
   bool removed = true;
   if (std::strcmp(response, "data") == 0) {
     removed = RemoveUserData();
-    g_dbus_connection_call(bus, kFcitx, "/projectkey", "org.projectkey.Engine", "ClearChoices", nullptr, nullptr,
-                           G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+    std::string token = WriteClearAllToken();
+    if (!token.empty()) {
+      g_dbus_connection_call(bus, kFcitx, "/projectkey", "org.projectkey.Engine", "ClearAll",
+                             g_variant_new("(s)", token.c_str()), nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
+                             +[](GObject* source, GAsyncResult* result, gpointer) {
+                               GError* error = nullptr;
+                               GVariant* reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+                               if (reply) {
+                                 g_variant_unref(reply);
+                                 return;
+                               }
+                               g_clear_error(&error);
+                               DiscardClearAllToken();
+                               g_dbus_connection_call(G_DBUS_CONNECTION(source), kFcitx, "/projectkey", "org.projectkey.Engine",
+                                                      "ClearChoices", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+                             }, nullptr);
+    } else {
+      g_dbus_connection_call(bus, kFcitx, "/projectkey", "org.projectkey.Engine", "ClearChoices", nullptr, nullptr,
+                             G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+    }
   }
   // Once the dialog, which the old window holds, is gone.
   GtkWindow* old = GTK_WINDOW(g_object_ref(gtk_widget_get_root(button)));
@@ -680,7 +855,10 @@ class SettingsWindow {
 
     GtkWidget* split = adw_navigation_split_view_new();
     adw_navigation_split_view_set_sidebar(ADW_NAVIGATION_SPLIT_VIEW(split), adw_navigation_page_new(sidebar, "Project Key 設定"));
-    adw_navigation_split_view_set_content(ADW_NAVIGATION_SPLIT_VIEW(split), content);
+    GtkWidget* pages = adw_navigation_view_new();  // 授權's go over the settings
+    adw_navigation_page_set_tag(content, "settings");
+    adw_navigation_view_add(ADW_NAVIGATION_VIEW(pages), content);
+    adw_navigation_split_view_set_content(ADW_NAVIGATION_SPLIT_VIEW(split), adw_navigation_page_new(pages, "Project Key 設定"));
     adw_navigation_split_view_set_min_sidebar_width(ADW_NAVIGATION_SPLIT_VIEW(split), 200);
     adw_navigation_split_view_set_max_sidebar_width(ADW_NAVIGATION_SPLIT_VIEW(split), 200);
     GtkWidget* window = adw_application_window_new(app);
@@ -815,6 +993,7 @@ class SettingsWindow {
         g_object_set_data_full(G_OBJECT(widget), "search-options", g_strdup(OptionNames(row).c_str()), g_free);
         break;
       case Row::kSelectionKeys: widget = selectionKeysRow(row); break;
+      case Row::kWidthMarks: widget = adw_action_row_new(); break;
       case Row::kKey:
       case Row::kShortcut:
         widget = ButtonRow(Interface::Label(KeyLabel(text(row.key))).c_str(), G_CALLBACK(RecordKey), const_cast<Row*>(&row));
@@ -838,6 +1017,7 @@ class SettingsWindow {
     if (row.detail && row.kind != Row::kThemeColor) adw_action_row_set_subtitle(ADW_ACTION_ROW(widget), row.detail);  // ShowTheme shows it
     if (row.key && *row.key) gated->rows.emplace_back(&row, widget);
     section.add(widget);
+    if (row.kind == Row::kWidthMarks) section.add(WidthMarksRow(widget, text(row.key)));
   }
 
   void addHeading(Section& section, const Row& row) {
@@ -1020,7 +1200,7 @@ class SettingsWindow {
              OpenRow("歡迎視窗", open, const_cast<char*>("--welcome")),
              OpenRow("更新摘要", open, const_cast<char*>("--whats-new")),
              OpenRow("自我診斷", G_CALLBACK(ShowDiagnostics)),
-             InfoRow("授權", &value, "MITNC-1.0"),
+             LicensesRow(),
              LinkRow("GitHub", kRepository, "KoukeNeko/Project-Key"),
              LinkRow("贊助 Project Key", kSponsorUrl, "Buy Me a Coffee"),
              LinkRow("隱私權政策", kPrivacyUrl, "PRIVACY.md"),
@@ -1140,6 +1320,9 @@ class SettingsWindow {
                      })),
                      nullptr);
     gtk_list_box_select_row(GTK_LIST_BOX(list), gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0));
+    // Back from 授權's pages, by a click on the page already selected too. After the first selection, as the
+    // stack is not in the window yet then.
+    for (const char* signal : {"row-selected", "row-activated"}) g_signal_connect_swapped(list, signal, G_CALLBACK(ShowSettings), stack);
     GtkWidget* scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);

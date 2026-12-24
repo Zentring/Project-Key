@@ -22,6 +22,8 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QDialog>
 #include <QResizeEvent>
 #include <QListWidget>
@@ -29,12 +31,14 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QToolButton>
+#include <QVariantAnimation>
 #include <QProcess>
 #include <QUrl>
 
 #include <algorithm>
 #include <memory>
 #include <set>
+#include <string_view>
 
 #include <fcitx-utils/key.h>
 
@@ -337,6 +341,45 @@ class InputColumns : public QWidget {
   }
 };
 
+// A mark of 自訂標點寬度: the style's own button, drawn pressed for full-width and on the left half only for
+// half-width, as the mode badge draws 全半形.
+class MarkButton : public QToolButton {
+ public:
+  MarkButton() {
+    QObject::connect(&slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      pressed_ = value.toReal();
+      update();
+    });
+  }
+
+  void show(bool half) {
+    slide_.stop();
+    slide_.setStartValue(pressed_);
+    slide_.setEndValue(half ? 0.5 : 1.0);
+    slide_.setDuration(isVisible() ? style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, this) : 0);
+    slide_.start();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QStylePainter painter(this);
+    QStyleOptionToolButton option;
+    initStyleOption(&option);
+    option.text.clear();
+    painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    QRect pressed(0, 0, qRound(width() * pressed_), height());
+    painter.setClipRect(pressed);
+    option.state |= QStyle::State_On | QStyle::State_Sunken;
+    option.state &= ~QStyle::State_Raised;
+    painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    painter.drawItemText(pressed, Qt::AlignCenter, palette(), isEnabled(), text(), QPalette::ButtonText);
+  }
+
+ private:
+  QVariantAnimation slide_;
+  qreal pressed_ = 1;  // how much of the width
+};
+
 static void EditWords(QWidget* parent, const std::string& name) {
   using namespace ProjectKey::LearningFile;
   const auto folder = UserData();
@@ -393,6 +436,10 @@ class SettingsWindow {
     split->addWidget(stack);
     QObject::connect(sidebar, &QListWidget::currentItemChanged, [this](QListWidgetItem* item) {
       if (item) stack->setCurrentIndex(item->data(Qt::UserRole).toInt());
+    });
+    // A click on the page already selected too, back from 授權's.
+    QObject::connect(sidebar, &QListWidget::itemClicked, [this](QListWidgetItem* item) {
+      if (item->data(Qt::UserRole).isValid()) stack->setCurrentIndex(item->data(Qt::UserRole).toInt());
     });
     for (const Group& group : Groups()) addSection(group);
     refreshEnabled(config);
@@ -479,7 +526,8 @@ class SettingsWindow {
       bool on = RowEnabled(*each.row, value);
       each.field->setEnabled(available && on);
       QWidget* label = each.form->labelForField(each.field);
-      if (each.row->kind == Row::kToggle || each.row->kind == Row::kChoice) {
+      if (each.row->kind == Row::kWidthMarks) each.field->findChild<QLabel*>("control-note")->setVisible(value("ControlPunctuation") == "Ctrl");
+      if (each.row->kind == Row::kToggle || each.row->kind == Row::kChoice || each.row->kind == Row::kWidthMarks) {
         bool visible = ShowRow(*each.row, value);
         each.field->setVisible(visible);
         if (each.detail) each.detail->setVisible(visible);
@@ -578,6 +626,7 @@ class SettingsWindow {
       case Row::kInputMethod: addInputMethod(section, row); break;
       case Row::kSelectionKeys: addSelectionKeys(section.form, row); break;
       case Row::kThemeColor: addThemeColor(section.form, row); break;
+      case Row::kWidthMarks: addWidthMarks(section.form, row); break;
       case Row::kKey:
       case Row::kShortcut: addKey(section.form, row); break;
       case Row::kEditPhrases: addEditPhrases(section.form, row); break;
@@ -595,7 +644,7 @@ class SettingsWindow {
       auto* detail = DimLabel(row.detail);
       if (section.pair) detail->setWordWrap(true);
       section.form->addRow(QString(), detail);
-      if (row.kind == Row::kToggle) gated.back().detail = detail;
+      if (row.kind == Row::kToggle || row.kind == Row::kWidthMarks) gated.back().detail = detail;
     }
   }
 
@@ -767,6 +816,104 @@ class SettingsWindow {
     form->addRow(Label(row.title), field);
   }
 
+  // 自訂標點寬度: a button for each mark, which switches it, and 全部全形 and 全部半形 for each group.
+  void addWidthMarks(QFormLayout* form, const Row& row) {
+    struct Mark {
+      MarkButton* button;
+      int mark;  // of kWidthMarks
+      size_t character;
+    };
+    struct Widths {
+      int half = 0;  // Setting::kHalfWidthMarks
+      std::vector<Mark> marks;
+      QToolButton* all[2][2];
+    };
+    auto widths = std::make_shared<Widths>();
+    auto* field = new QWidget;
+    auto refresh = [widths] {
+      for (const auto& [button, mark, character] : widths->marks) {
+        bool half = widths->half >> mark & 1;
+        button->show(half);
+        button->setText(QString::fromStdString(WidthMarkCharacter(kWidthMarks[mark], half, character)));
+        QString name = QString::fromStdString(Interface::Format(half ? "%s：半形" : "%s：全形", Interface::Tr(kWidthMarks[mark][2])));
+        button->setToolTip(name);
+        button->setAccessibleName(name);
+      }
+      for (int group = 0; group < 2; group++) {
+        int bits = kMarkGroups[group].bits();
+        widths->all[group][0]->setEnabled((widths->half & bits) != 0);
+        widths->all[group][1]->setEnabled((widths->half & bits) != bits);
+        for (int half = 0; half < 2; half++) {
+          widths->all[group][half]->setAccessibleName(
+              QString("%1 %2").arg(Interface::Tr(kMarkGroups[group].title), Interface::Tr(half ? "全部半形" : "全部全形")));
+        }
+      }
+    };
+    auto savedMarks = [](const QVariantMap& config) {
+      QString saved = Text(config.value("HalfWidthMarks"));
+      return saved.isEmpty() ? kDefaultHalfWidthMarks : saved.toInt();
+    };
+    // The other marks stay as saved, maybe by another window.
+    auto save = [this, widths, refresh, savedMarks, field](int bits, bool toHalf) {
+      int half = savedMarks(ReadConfig(controller));
+      half = toHalf ? half | bits : half & ~bits;
+      if (!WriteConfig(controller, "HalfWidthMarks", QString::number(half))) return Unsaved(field);
+      widths->half = half;
+      refresh();
+    };
+    auto* column = new QVBoxLayout(field);
+    column->setContentsMargins(0, 0, 0, 0);
+    for (int group = 0; group < 2; group++) {
+      const MarkGroup& marks = kMarkGroups[group];
+      auto* line = new QHBoxLayout;
+      line->addWidget(new QLabel(marks.title));
+      for (int half = 0; half < 2; half++) {
+        auto* all = widths->all[group][half] = new QToolButton;
+        all->setText(half ? "全部半形" : "全部全形");
+        all->setAutoRaise(true);
+        QObject::connect(all, &QToolButton::clicked, [save, half, bits = marks.bits()] { save(bits, half); });
+        line->addWidget(all);
+      }
+      line->addStretch();
+      column->addLayout(line);
+      // 符號 on two lines, which fit the narrowest window.
+      QHBoxLayout* boxes = nullptr;
+      for (int i = marks.first; i < marks.last; i++) {
+        if (group == 0 ? !boxes : (i - marks.first) % 6 == 0) {
+          boxes = new QHBoxLayout;
+          boxes->setSpacing(6);
+          boxes->setAlignment(Qt::AlignLeft);
+          column->addLayout(boxes);
+        }
+        for (size_t n = 0; n < std::string_view(kWidthMarks[i][1]).size(); n++) {
+          auto* mark = new MarkButton;
+          mark->setFixedSize(36, 36);
+          QFont font = mark->font();
+          font.setPixelSize(18);
+          mark->setFont(font);
+          QObject::connect(mark, &QToolButton::clicked, [widths, save, i] { save(1 << i, !(widths->half >> i & 1)); });
+          boxes->addWidget(mark);
+          widths->marks.push_back({mark, i, n});
+        }
+      }
+    }
+    for (const char* text : {kFullWidthOnlyNote, kControlPunctuationNote}) {
+      auto* note = DimLabel(text);
+      note->setWordWrap(true);
+      if (text == kControlPunctuationNote) note->setObjectName("control-note");
+      column->addWidget(note);
+    }
+    auto show = [widths, refresh, savedMarks](const QVariantMap& config) {
+      widths->half = savedMarks(config);
+      refresh();
+    };
+    show(config);
+    showConfig.push_back(show);
+    field->setProperty("languageRefresh", QVariant::fromValue(std::function<void()>(refresh)));
+    form->addRow(Label(row.title), field);
+    enableWith(form, row, field);
+  }
+
   void addKey(QFormLayout* form, const Row& row) {
     QString key = row.key;
     auto* button = new KeyButton(controller, key, row.kind == Row::kShortcut);
@@ -840,7 +987,11 @@ class SettingsWindow {
       for (const auto& show : showConfig) show(config);
       if (question.clickedButton() != data) return;
       if (!RemoveUserData()) restore->setText(Interface::Tr("無法刪除資料"));
-      engine.call("ClearChoices");
+      std::string token = WriteClearAllToken();
+      if (token.empty() || engine.call("ClearAll", QString::fromStdString(token)).type() == QDBusMessage::ErrorMessage) {
+        DiscardClearAllToken();
+        engine.call("ClearChoices");
+      }
     });
     form->addRow(Label(row.title), restore);
   }
@@ -899,7 +1050,7 @@ class SettingsWindow {
 
   // Opens this app again with an option, for the window it shows.
   QPushButton* openButton(const char* option) {
-    auto* open = new QPushButton("開啟");
+    auto* open = new QPushButton("顯示");
     QObject::connect(open, &QPushButton::clicked, [this, option] { QProcess::startDetached(app.applicationFilePath(), {option}); });
     return open;
   }
@@ -914,7 +1065,10 @@ class SettingsWindow {
     auto* diagnostics = new QPushButton("自我診斷");
     about->addRow(diagnostics);
     QObject::connect(diagnostics, &QPushButton::clicked, &window, [this] { showDiagnostics(); });
-    about->addRow("授權：", new QLabel("MITNC-1.0"));
+    auto* licenses = new QPushButton("MITNC-1.0");
+    QObject::connect(licenses, &QPushButton::clicked, [this] { OpenLicenses(stack); });
+    about->addRow("授權：", licenses);
+    about->addRow(QString(), DimLabel("Project Key 與所用軟體、詞庫、模型的授權條文"));
     about->addRow("GitHub：", Link(kRepository, "KoukeNeko/Project-Key"));
     about->addRow("贊助 Project Key：", Link(kSponsorUrl, "Buy Me a Coffee"));
     about->addRow("隱私權政策：", Link(kPrivacyUrl, "PRIVACY.md"));

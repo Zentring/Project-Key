@@ -51,7 +51,8 @@ FOUNDATION_EXPORT NSString *const PKTabSwitchesModeKey;  // 轉換後切換語�
 FOUNDATION_EXPORT NSString *const PKMixedInputKey;       // 中英混打 (Setting::kMixedInput)
 FOUNDATION_EXPORT NSString *const PKCjkSpacingKey;       // 中英間加空格 (Setting::kCjkSpacing)
 FOUNDATION_EXPORT NSString *const PKControlPunctuationKey;
-FOUNDATION_EXPORT NSString *const PKHalfWidthPunctuationKey;  // 半形標點 (Setting::kHalfWidthPunctuation)
+FOUNDATION_EXPORT NSString *const PKHalfWidthPunctuationKey;  // 標點寬度: 0 全形, 1 半形, 2 自訂 (Setting::kHalfWidthPunctuation)
+FOUNDATION_EXPORT NSString *const PKHalfWidthMarksKey;  // 自訂標點寬度: a bit per PKWidthMarks (Setting::kHalfWidthMarks)
 FOUNDATION_EXPORT NSString *const PKBackslashKeyKey;  // \ 鍵輸入反斜線 (Setting::kBackslashKey)
 FOUNDATION_EXPORT NSString *const PKCompositionLimitKey;
 FOUNDATION_EXPORT NSString *const PKShuangpinKeysKey;
@@ -110,6 +111,9 @@ FOUNDATION_EXPORT NSUserDefaults *PKDefaults(void);
 FOUNDATION_EXPORT NSBundle *_Nullable PKInputMethodBundle(void);
 // What is wrong with 自訂選字鍵 (ProjectKey::SelectionKeysError); nil when they can pick.
 FOUNDATION_EXPORT NSString *_Nullable PKSelectionKeysError(NSString *keys);
+// 自訂標點寬度's marks, 標點 and 符號, each as full-width, half-width and name (ProjectKey::kWidthMarks).
+FOUNDATION_EXPORT NSArray<NSArray<NSArray<NSString *> *> *> *PKWidthMarks(void);
+FOUNDATION_EXPORT const NSInteger PKDefaultHalfWidthMarks;
 // The settings a query means, best first, as the numbers of their lines (ProjectKey::FindSettings).
 FOUNDATION_EXPORT NSArray<NSNumber *> *PKFindSettings(NSString *query, NSString *settings);
 // The account home, even when the input method runs in its sandbox container.
@@ -127,6 +131,10 @@ FOUNDATION_EXPORT NSData * _Nullable PKLearningReport(void);
 FOUNDATION_EXPORT BOOL PKForgetChoices(NSArray<NSString *> *words, NSArray<NSString *> *readings, NSArray<NSNumber *> *pinyin);
 FOUNDATION_EXPORT BOOL PKForgetTyped(NSArray<NSString *> *triples);
 FOUNDATION_EXPORT BOOL PKClearLearning(void);
+// Single-use token in PKSupportDirectory proving 一併刪除資料 came from an app with the user's file access.
+FOUNDATION_EXPORT NSString *_Nullable PKWriteClearAllToken(void);
+FOUNDATION_EXPORT BOOL PKConsumeClearAllToken(id _Nullable object);
+FOUNDATION_EXPORT void PKDiscardClearAllToken(void);
 
 // Opens the settings window, as the input menu's 設定… does (InputController.mm, launching the
 // settings app), or at the settings app's launch (SettingsApp/main.mm).

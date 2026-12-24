@@ -5,13 +5,17 @@
 // write through Fcitx5's controller on D-Bus.
 #pragma once
 
+#include "common/LearningFile.h"
 #include "common/PhraseHeader.h"
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <iterator>
 #include <memory>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +37,10 @@ namespace ProjectKey::SettingsRows {
 
 using ProjectKey::kCustomSelectionKeys;  // the settings windows name and check 自訂選字鍵 as the engine does
 using ProjectKey::SelectionKeysError;
+using ProjectKey::kDefaultHalfWidthMarks;
+using ProjectKey::kPunctuationMarks;
+using ProjectKey::kWidthMarks;
+using ProjectKey::WidthMarkCharacter;
 
 constexpr char kFcitx[] = "org.fcitx.Fcitx5";
 constexpr char kConfig[] = "fcitx://config/addon/projectkey";
@@ -42,6 +50,7 @@ constexpr char kReleases[] = "https://api.github.com/repos/KoukeNeko/Project-Key
 constexpr char kAllReleases[] = "https://api.github.com/repos/KoukeNeko/Project-Key/releases?per_page=100";
 constexpr char kSponsorUrl[] = "https://buymeacoffee.com/doeshing";
 constexpr char kPrivacyUrl[] = "https://github.com/KoukeNeko/Project-Key/blob/main/PRIVACY.md";
+constexpr char kNoticesUrl[] = "https://github.com/KoukeNeko/Project-Key/blob/main/THIRD_PARTY_NOTICES.md";
 constexpr char kRepository[] = "https://github.com/KoukeNeko/Project-Key";
 constexpr char kReleasesPage[] = "https://github.com/KoukeNeko/Project-Key/releases";
 
@@ -1015,17 +1024,111 @@ inline WhatsNewDigest BuildWhatsNewDigest(const std::vector<ChangelogRelease>& r
 constexpr char kRestoreTitle[] = "恢復原廠設定？";
 constexpr char kRestoreBody[] = "設定將改回預設值。「一併刪除資料」另刪除自訂詞、排除詞、選字紀錄與打字統計，無法復原；下載的選字模型保留。";
 
-// 一併刪除資料's files: the user's words, 日's too, and personal.txt. False when one could not be removed.
+// 一併刪除資料's files: the user's words, choices and statistics. False when one could not be removed.
 inline bool RemoveUserData() {
   std::filesystem::path data = UserData();
   if (data.empty()) return true;
   bool removed = true;
-  for (const char* name : {"phrases.txt", "exclude-phrases.txt", "japanese-phrases.txt", "japanese-exclude-phrases.txt", "personal.txt", "choices.txt", "typing-stats.txt"}) {
+  for (const char* name : LearningFile::kLearningFiles) {
     std::error_code error;
     std::filesystem::remove(data / name, error);  // false, without an error, when it is not there
     if (error) removed = false;
   }
   return removed;
+}
+
+inline constexpr char kClearAllTokenFile[] = ".clear-stats";
+inline constexpr size_t kClearAllTokenBytes = 16;
+inline constexpr size_t kClearAllTokenHexLen = kClearAllTokenBytes * 2;
+inline constexpr time_t kClearAllTokenMaxAgeSeconds = 60;
+
+inline bool IsLowerHexToken(const std::string& token) {
+  if (token.size() != kClearAllTokenHexLen) return false;
+  for (char c : token) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+inline void DiscardClearAllToken(const std::filesystem::path& data = UserData()) {
+  if (data.empty()) return;
+  ::unlink((data / kClearAllTokenFile).c_str());
+}
+
+// Single-use token in UserData() proving ClearAll came from a caller with the user's file access.
+inline std::string WriteClearAllToken(const std::filesystem::path& data = UserData()) {
+  if (data.empty()) return {};
+  std::error_code error;
+  std::filesystem::create_directories(data, error);
+  if (error) return {};
+  unsigned char randomBytes[kClearAllTokenBytes];
+  std::ifstream urandom("/dev/urandom", std::ios::binary);
+  urandom.read(reinterpret_cast<char*>(randomBytes), sizeof(randomBytes));
+  if (urandom.gcount() != static_cast<std::streamsize>(sizeof(randomBytes))) return {};
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string token;
+  token.resize(kClearAllTokenHexLen);
+  for (size_t i = 0; i < kClearAllTokenBytes; ++i) {
+    token[i * 2] = kHex[randomBytes[i] >> 4];
+    token[i * 2 + 1] = kHex[randomBytes[i] & 0x0f];
+  }
+  const std::filesystem::path path = data / kClearAllTokenFile;
+  ::unlink(path.c_str());
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (fd < 0) return {};
+  size_t written = 0;
+  while (written < token.size()) {
+    ssize_t n = ::write(fd, token.data() + written, token.size() - written);
+    if (n <= 0) {
+      ::close(fd);
+      ::unlink(path.c_str());
+      return {};
+    }
+    written += static_cast<size_t>(n);
+  }
+  if (::close(fd) != 0) {
+    ::unlink(path.c_str());
+    return {};
+  }
+  return token;
+}
+
+inline bool ConsumeClearAllToken(const std::string& token, const std::filesystem::path& data = UserData()) {
+  if (data.empty() || !IsLowerHexToken(token)) return false;
+  const std::filesystem::path path = data / kClearAllTokenFile;
+  int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return false;
+  struct stat st;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0) {
+    ::close(fd);
+    return false;
+  }
+  time_t now = std::time(nullptr);
+  bool expired = st.st_mtime > now + 5 || now - st.st_mtime > kClearAllTokenMaxAgeSeconds;
+  char stored[kClearAllTokenHexLen + 1];
+  size_t total = 0;
+  while (total < sizeof(stored)) {
+    ssize_t n = ::read(fd, stored + total, sizeof(stored) - total);  // flawfinder: ignore, never past stored
+    if (n < 0) {
+      ::close(fd);
+      return false;
+    }
+    if (n == 0) break;
+    total += static_cast<size_t>(n);
+  }
+  ::close(fd);
+  if (expired) {
+    ::unlink(path.c_str());
+    return false;
+  }
+  if (total != kClearAllTokenHexLen) return false;
+  unsigned char diff = 0;
+  for (size_t i = 0; i < kClearAllTokenHexLen; ++i) {
+    diff |= static_cast<unsigned char>(stored[i] ^ token[i]);
+  }
+  if (diff != 0) return false;
+  ::unlink(path.c_str());
+  return true;
 }
 
 struct StatsPage {
@@ -1078,6 +1181,7 @@ struct Row {
     kMicrophone,  // 麥克風: a kChoice of the microphones there are (MicrophoneChoice)
     kThemeColor,  // a swatch for each of values, then the color CustomThemeColor keeps (ThemeSwatches)
     kSelectionKeys,  // 自訂選字鍵's field: saved once SelectionKeysError finds nothing wrong, which it shows otherwise
+    kWidthMarks,     // 自訂標點寬度: a button for each of ProjectKey::kWidthMarks
   } kind;
   const char* key;  // empty for kLearningRecords, kShowFolder, kRestore and kHeading; the file's name for kEditPhrases
   const char* title;
@@ -1095,6 +1199,18 @@ struct Row {
     return heading;
   }
 };
+
+// 自訂標點寬度's groups: the title and the marks from first up to last. 符號's bits are the setting's default.
+struct MarkGroup {
+  const char* title;
+  int first, last;
+  int bits() const { return (1 << last) - (1 << first); }
+};
+inline constexpr MarkGroup kMarkGroups[] = {{"標點", 0, kPunctuationMarks},
+                                            {"符號", kPunctuationMarks, static_cast<int>(std::size(kWidthMarks))}};
+// Under them; the second only with 標點組合鍵 at Ctrl.
+inline constexpr char kFullWidthOnlyNote[] = "引號、書名號、頓號和刪節號沒有半形，一律是全形。";
+inline constexpr char kControlPunctuationNote[] = "標點組合鍵是 Ctrl，所以 Shift+標點鍵仍直接打出半形的 < > ? : ! \"。";
 
 // 麥克風's row as the kChoice it is shown as: 跟隨系統, saved as empty, then the microphones by name
 // (Microphone::Names), and the saved one too while it is unplugged. Kept as long as the windows that
@@ -1139,7 +1255,7 @@ inline const std::vector<const char*> kZhuyinLayouts = {"大千", "倚天", "許
 template <class Value>
 bool RowEnabled(const Row& row, Value value);
 
-// Whether a kToggle or kChoice row shows. Only hide subordinate switches, keeping the parent and layout selectors
+// Whether a kToggle, kChoice or kWidthMarks row shows. Only hide subordinate switches, keeping the parent and layout selectors
 // reachable, and the speech model choice while there is nothing to choose between.
 template <class Value>
 bool ShowRow(const Row& row, Value value) {
@@ -1149,6 +1265,7 @@ bool ShowRow(const Row& row, Value value) {
     return !method.empty() && method != "關閉";
   }
   if (key == "CapsLockToggle") return value("EnglishMode") == "True";
+  if (key == "HalfWidthMarks") return value("HalfWidthPunctuation") == "自訂";
   if (key == "EnglishPhraseFirst") return value("ZhuyinToEnglish") == "True" || !RowEnabled(Row{Row::kToggle, "ZhuyinToEnglish", ""}, value);
   if (key == "AutomaticSpeech" || key == "SpeechChinese" || key == "SpeechEnglish" || key == "SpeechJapanese") return BothSpeechModels();
   return true;
@@ -1210,7 +1327,7 @@ bool RowEnabled(const Row& row, Value value) {
   if (key == "BoBan") return hasZhuyin;
   if (key == "SpaceAction" || key == "ZhuyinReconversion") return zhuyinSentence;
   if (key == "OmitTones") return canOmitTones;
-  if (key == "FuzzySounds" || key == "HalfWidthPunctuation" || key == "BackslashKey" || key == "CjkSpacing") return chinese;
+  if (key == "FuzzySounds" || key == "HalfWidthPunctuation" || key == "HalfWidthMarks" || key == "BackslashKey" || key == "CjkSpacing") return chinese;
   if (key == "Abbreviated" || key == "MixedInput") return chineseSentence;
   if (key == "KeypadPicks") return canPickByKeypad;
   if (key == kCustomSelectionKeys) return value("SelectionKeys") == "自訂";
@@ -1408,7 +1525,8 @@ inline const std::vector<Group>& Groups() {
            {Row::kToggle, "FullWidthToggle", "Shift+Space 切換全形", "全形時英數與符號打成全形"},
            {Row::kHeading, "", "標點符號"},
            {Row::kChoice, "ControlPunctuation", "標點組合鍵", "中文模式下搭配標點鍵輸入全形標點；選 Ctrl 時，Shift+標點鍵輸入半形", {"Shift", "Ctrl"}},
-           {Row::kToggle, "HalfWidthPunctuation", "半形標點"},
+           {Row::kChoice, "HalfWidthPunctuation", "標點寬度", "中文模式的標點打成全形或半形；選「自訂」可逐個指定", {"全形", "半形", "自訂"}},
+           {Row::kWidthMarks, "HalfWidthMarks", "自訂標點寬度", "點標點切換：底色填滿是全形，只填左半是半形"},
            {Row::kToggle, "BackslashKey", "\\ 鍵輸入反斜線"},
            {Row::kHeading, "", "表情符號"},
            {Row::kToggle, "EmojiList", "表情符號表"},

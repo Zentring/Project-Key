@@ -1434,7 +1434,10 @@ bool ZhuyinComposer::applyChoice(size_t start, const Candidate& candidate, const
     endReading();
     runnerUps_.clear();
     walk();
-    if (candidate.reading[0] == '_') return true;
+    if (candidate.reading[0] == '_' || IsMacro(candidate.rawValue)) {
+      recentSinglePicks_.clear();
+      return true;
+    }
     bool isDefaultPick = (start == segment.start && length == segment.length && value == displaced);
     if (correctedKeys.empty() && isDefaultPick) return true;
     learnChoice(start, length, candidate.reading, value, displaced);

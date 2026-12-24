@@ -69,6 +69,7 @@ extern char** environ;
 #endif
 #include "controller/Controller.h"
 #include "controller/InPlaceReview.h"
+#include "CommitBatch.h"
 #include "DictationShortcut.h"
 #include "common/CaretTracker.h"
 #include "common/InputMenu.h"
@@ -112,6 +113,8 @@ FCITX_CONFIG_ENUM_NAME_WITH_I18N(KeyboardLayout, PROJECTKEY_LAYOUT_NAMES);
 // Setting::kSimplifiedKeyboardLayout, one more than its value: Same for -1.
 enum class SimplifiedKeyboardLayout { Same, PROJECTKEY_LAYOUTS };
 FCITX_CONFIG_ENUM_NAME_WITH_I18N(SimplifiedKeyboardLayout, N_("與繁體相同"), PROJECTKEY_LAYOUT_NAMES);
+enum class PunctuationWidth { Full, Half, Custom };  // Setting::kHalfWidthPunctuation
+FCITX_CONFIG_ENUM_NAME_WITH_I18N(PunctuationWidth, N_("全形"), N_("半形"), N_("自訂"));
 enum class SpaceAction { Choose, Space, Commit, Nothing };  // Setting::kSpaceAction
 FCITX_CONFIG_ENUM_NAME_WITH_I18N(SpaceAction, N_("選字"), N_("輸入空白"), N_("送出整句"), N_("無動作"));
 enum class ReturnAction { AsShown, Commit };  // Setting::kReturnAction
@@ -238,7 +241,10 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> fullWidthToggle{this, "FullWidthToggle", "Shift+Space 切換全形", DefaultFlag(Setting::kFullWidthToggle)};
     fcitx::OptionWithAnnotation<PunctuationKey, PunctuationKeyI18NAnnotation> controlPunctuation{
         this, "ControlPunctuation", "標點組合鍵", static_cast<PunctuationKey>(Settings::DefaultValue(Setting::kControlPunctuation))};
-    fcitx::Option<bool> halfWidthPunctuation{this, "HalfWidthPunctuation", "半形標點", DefaultFlag(Setting::kHalfWidthPunctuation)};
+    fcitx::OptionWithAnnotation<PunctuationWidth, PunctuationWidthI18NAnnotation> halfWidthPunctuation{
+        this, "HalfWidthPunctuation", "標點寬度", static_cast<PunctuationWidth>(Settings::DefaultValue(Setting::kHalfWidthPunctuation))};
+    // A bit per mark (ProjectKey::kWidthMarks), which only Project Key's settings windows can show.
+    fcitx::HiddenOption<int> halfWidthMarks{this, "HalfWidthMarks", "", Settings::DefaultValue(Setting::kHalfWidthMarks)};
     fcitx::Option<bool> backslashKey{this, "BackslashKey", "\\ 鍵輸入反斜線", DefaultFlag(Setting::kBackslashKey)};
     fcitx::Option<bool> modePerApp{this, "ModePerApp", "記住各 App 的輸入狀態", DefaultFlag(Setting::kModePerApp)};
     fcitx::Option<bool> showModeOnFocus{this, "ShowModeOnFocus", "聚焦時顯示輸入模式", DefaultFlag(Setting::kShowModeOnFocus)};
@@ -246,6 +252,8 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> showModeBadge{this, "ShowModeBadge", "顯示切換提示", DefaultFlag(Setting::kShowModeBadge)};
     fcitx::OptionWithAnnotation<Japanese, JapaneseI18NAnnotation> japanese{
         this, "Japanese", "日文輸入（Beta）", static_cast<Japanese>(Settings::DefaultValue(Setting::kJapanese))};
+    fcitx::Option<bool> japanesePrivate{this, "JapanesePrivate", "日文隱私模式", DefaultFlag(Setting::kJapanesePrivate)};
+    fcitx::Option<bool> japaneseTraditional{this, "JapaneseTraditional", "日文傳統變換", DefaultFlag(Setting::kJapaneseTraditional)};
     fcitx::Option<bool> typingCandidates{this, "TypingCandidates", "輸入時顯示候選字", DefaultFlag(Setting::kTypingCandidates)};
     fcitx::Option<bool> inputWindow{this, "InputWindow", "獨立輸入視窗", DefaultFlag(Setting::kInputWindow)};
     fcitx::Option<bool> englishToZhuyin{this, "EnglishToZhuyin", "Tab 英文轉中文或日文", DefaultFlag(Setting::kEnglishToZhuyin)};
@@ -320,13 +328,16 @@ class ConfigSettings : public Settings {
       case Setting::kShiftSide: return static_cast<int>(*config_.shiftSide);
       case Setting::kFullWidthToggle: return *config_.fullWidthToggle;
       case Setting::kControlPunctuation: return static_cast<int>(*config_.controlPunctuation);
-      case Setting::kHalfWidthPunctuation: return *config_.halfWidthPunctuation;
+      case Setting::kHalfWidthPunctuation: return static_cast<int>(*config_.halfWidthPunctuation);
+      case Setting::kHalfWidthMarks: return *config_.halfWidthMarks;
       case Setting::kBackslashKey: return *config_.backslashKey;
       case Setting::kModePerApp: return *config_.modePerApp;
       case Setting::kShowModeOnFocus: return *config_.showModeOnFocus;
       case Setting::kShowWidthFill: return *config_.showWidthFill;
       case Setting::kShowModeBadge: return *config_.showModeBadge;
       case Setting::kJapanese: return static_cast<int>(*config_.japanese);
+      case Setting::kJapanesePrivate: return *config_.japanesePrivate;
+      case Setting::kJapaneseTraditional: return *config_.japaneseTraditional;
       case Setting::kTypingCandidates: return *config_.typingCandidates;
       case Setting::kInputWindow: return *config_.inputWindow;
       case Setting::kCapsLockToggle: return *config_.capsLockToggle;
@@ -457,13 +468,15 @@ void SyncCapsLock(const Environment& env, bool leaving) {
 class Session;
 // The session the engine is working for, set around each call into its controller:
 // candidates packed into rows for Project Key's window are measured as the window
-// draws them, for Fcitx5's panel as the text it shows (Span).
+// draws them, for Fcitx5's panel as the text it shows (Span), and commits in one
+// dispatch are coalesced before they reach Wayland text-input-v3 (CommitBatch).
 const Session* gActive = nullptr;
 struct Active {
-  explicit Active(const Session* session) : previous(std::exchange(gActive, session)) {}
-  ~Active() { gActive = previous; }
+  explicit Active(Session* session);
+  ~Active();
   Active(const Active&) = delete;
   Active& operator=(const Active&) = delete;
+  Session* session;
   const Session* previous;
 };
 
@@ -499,12 +512,21 @@ class Session : public fcitx::InputContextProperty, public Client {
     leftCaret_ = ic_.cursorRect();
     waitingBadge_.clear();
   }
+  void beginBatch() { commits_.begin(); }
+  void endBatch() {
+    commits_.end([this] { clearPreedit(); }, [this](const std::string& text) { ic_.commitString(text); });
+  }
+  void flushCommit() {
+    commits_.flush([this] { clearPreedit(); }, [this](const std::string& text) { ic_.commitString(text); });
+  }
   void insertText(const std::string& text) override {
+    if (commits_.enqueue(text)) return;
     clearPreedit();
     if (!text.empty()) ic_.commitString(text);
   }
 
   void setComposition(const Composition& composition) override {
+    flushCommit();
     // Zhuyin typed in 英 becomes the composition in place of what the app shows.
     if (composition.replaceBefore && ic_.capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
       int characters = charactersBeforeCaret(composition.replaceBefore);
@@ -860,11 +882,20 @@ class Session : public fcitx::InputContextProperty, public Client {
   const Environment& environment_;
   std::string dictationText_;  // in Fcitx5's panel
   std::optional<PanelContent> shown_;  // in Fcitx5's panel, for a hint to join
+  CommitBatch commits_;
 
  public:
   Controller controller;  // after the members it calls back into
   InPlaceReview review{controller, *this, *environment_.settings};
 };
+
+Active::Active(Session* session) : session(session), previous(std::exchange(gActive, session)) {
+  if (session) session->beginBatch();
+}
+Active::~Active() {
+  if (session) session->endBatch();
+  gActive = previous;
+}
 
 // Setting::kCheckForUpdates: GitHub's latest release, fetched by curl on a thread of its own so Fcitx5
 // never waits on the network; a newer one is handed back on Fcitx5's thread.
@@ -1159,7 +1190,8 @@ class SettingsObject : public fcitx::dbus::ObjectVTable<SettingsObject> {
   SettingsObject(Environment& environment, Config& config, std::function<void()> reloadAdvanced, std::function<void()> refreshLanguage)
       : environment_(environment), config_(config), reloadAdvanced_(std::move(reloadAdvanced)), refreshLanguage_(std::move(refreshLanguage)) {}
   void refreshLanguage() { refreshLanguage_(); }
-  void clearChoices() { ClearChoices(environment_); }
+  void clearChoices() { ClearChoices(environment_, /*clearStats=*/false); }
+  void clearAll(const std::string& token) { ClearChoices(environment_, SettingsRows::ConsumeClearAllToken(token)); }
   void resetSettings() {
     fcitx::RawConfig defaults;
     Config().save(defaults);
@@ -1178,6 +1210,7 @@ class SettingsObject : public fcitx::dbus::ObjectVTable<SettingsObject> {
   std::function<void()> reloadAdvanced_, refreshLanguage_;
   FCITX_OBJECT_VTABLE_METHOD(refreshLanguage, "RefreshLanguage", "", "");
   FCITX_OBJECT_VTABLE_METHOD(clearChoices, "ClearChoices", "", "");
+  FCITX_OBJECT_VTABLE_METHOD(clearAll, "ClearAll", "s", "");
   FCITX_OBJECT_VTABLE_METHOD(resetSettings, "ResetSettings", "", "");
   FCITX_OBJECT_VTABLE_METHOD(reloadModels, "ReloadModels", "", "");
 };
@@ -1198,6 +1231,7 @@ class Engine : public fcitx::InputMethodEngineV2 {
     // The installed models, or newer ones the settings windows downloaded.
     if (!UseNewestModels(environment_)) FCITX_ERROR() << "Project Key: cannot load " << PROJECTKEY_DATA_DIR << "/data.txt";
     loadUserData();
+    SettingsRows::DiscardClearAllToken();
     setUpEnvironment();
     instance_->inputContextManager().registerProperty("projectkey", &factory_);
     connectPanel();
@@ -1335,6 +1369,7 @@ class Engine : public fcitx::InputMethodEngineV2 {
     if (event.type() != fcitx::EventType::InputContextReset) panel_.hideKeyboard();
     dictationShortcut_.reset();
     Session* session = event.inputContext()->propertyFor(&factory_);
+    Active active(session);
     if (event.type() == fcitx::EventType::InputContextFocusOut || event.type() == fcitx::EventType::InputContextReset) {
       session->controller.reset();
       session->clearPreedit();
@@ -1396,6 +1431,11 @@ class Engine : public fcitx::InputMethodEngineV2 {
     if (const std::string* chosen = raw.valueByPath("SpeechModel"); chosen && *chosen == "Qwen3-ASR" && !raw.valueByPath("AutomaticSpeech")) {
       config_.automaticSpeech.setValue(false);
       for (auto* mode : {&config_.speechChinese, &config_.speechEnglish, &config_.speechJapanese}) mode->setValue(SpeechModelChoice::Qwen3ASR);
+      fcitx::safeSaveAsIni(config_, kConfigPath);
+    }
+    // 標點寬度 was the switch 半形標點, whose off is the default now.
+    if (const std::string* half = raw.valueByPath("HalfWidthPunctuation"); half && *half == "True") {
+      config_.halfWidthPunctuation.setValue(PunctuationWidth::Half);
       fcitx::safeSaveAsIni(config_, kConfigPath);
     }
   }
@@ -1491,12 +1531,13 @@ class Engine : public fcitx::InputMethodEngineV2 {
     if (tap.hasKeyEvent && session->review.handleKey(tap.keyEvent)) {
       if (controller.refinePending()) controller.refine();
     } else if (tap.hasKeyEvent && tap.keyEvent.key == Key::kBackspace) {
+      session->flushCommit();
       fcitx::Key back(FcitxKey_BackSpace);
       ic->forwardKey(back);
       ic->forwardKey(back, true);
     } else if (!tap.directText.empty()) {
       if (controller.isComposing() || controller.reviewing()) controller.deactivate();
-      ic->commitString(tap.directText);
+      session->insertText(tap.directText);
     }
   }
 

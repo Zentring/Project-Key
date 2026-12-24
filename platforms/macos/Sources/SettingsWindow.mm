@@ -1,4 +1,7 @@
+#include <ctime>
+#include <fcntl.h>
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #import "SettingsWindow.h"
 #import "Updater/Client.h"
@@ -75,6 +78,7 @@ NSString *const PKMixedInputKey = @"MixedInput";
 NSString *const PKCjkSpacingKey = @"CjkSpacing";
 NSString *const PKControlPunctuationKey = @"ControlPunctuation";
 NSString *const PKHalfWidthPunctuationKey = @"HalfWidthPunctuation";
+NSString *const PKHalfWidthMarksKey = @"HalfWidthMarks";
 NSString *const PKBackslashKeyKey = @"BackslashKey";
 NSString *const PKCompositionLimitKey = @"CompositionLimit";
 NSString *const PKShuangpinKeysKey = @"ShuangpinKeys";
@@ -156,6 +160,114 @@ NSURL *PKSupportDirectory(void) {
   }
   NSURL *support = [NSURL fileURLWithPath:[PKAccountHome() stringByAppendingPathComponent:@"Library/Application Support"] isDirectory:YES];
   return [support URLByAppendingPathComponent:@"ProjectKey" isDirectory:YES];
+}
+
+static NSString *const kClearAllTokenFile = @".clear-stats";
+static NSString *const kClearAllTokenPrefix = @"all:";
+static constexpr size_t kClearAllTokenBytes = 16;
+static constexpr size_t kClearAllTokenHexLen = kClearAllTokenBytes * 2;
+static constexpr time_t kClearAllTokenMaxAgeSeconds = 60;
+
+static NSString *ClearAllTokenPath(void) {
+  return [PKSupportDirectory() URLByAppendingPathComponent:kClearAllTokenFile].path;
+}
+
+static BOOL IsLowerHexToken(NSString *token) {
+  if (token.length != kClearAllTokenHexLen) return NO;
+  for (NSUInteger i = 0; i < kClearAllTokenHexLen; ++i) {
+    unichar c = [token characterAtIndex:i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return NO;
+  }
+  return YES;
+}
+
+NSString *PKWriteClearAllToken(void) {
+  NSURL *dir = PKSupportDirectory();
+  if (!dir.path) return nil;
+  NSError *error = nil;
+  if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:&error]) {
+    NSLog(@"Project Key: cannot create %@: %@", dir.path, error);
+    return nil;
+  }
+  unsigned char randomBytes[kClearAllTokenBytes];
+  arc4random_buf(randomBytes, sizeof(randomBytes));
+  static const char kHex[] = "0123456789abcdef";
+  char hex[kClearAllTokenHexLen + 1];
+  for (size_t i = 0; i < kClearAllTokenBytes; ++i) {
+    hex[i * 2] = kHex[randomBytes[i] >> 4];
+    hex[i * 2 + 1] = kHex[randomBytes[i] & 0x0f];
+  }
+  hex[kClearAllTokenHexLen] = '\0';
+
+  const char *path = ClearAllTokenPath().fileSystemRepresentation;
+  unlink(path);
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (fd < 0) return nil;
+  size_t written = 0;
+  while (written < kClearAllTokenHexLen) {
+    ssize_t n = write(fd, hex + written, kClearAllTokenHexLen - written);
+    if (n <= 0) {
+      close(fd);
+      unlink(path);
+      return nil;
+    }
+    written += static_cast<size_t>(n);
+  }
+  if (close(fd) != 0) {
+    unlink(path);
+    return nil;
+  }
+  return [kClearAllTokenPrefix stringByAppendingString:@(hex)];
+}
+
+void PKDiscardClearAllToken(void) {
+  const char *path = ClearAllTokenPath().fileSystemRepresentation;
+  if (path) unlink(path);
+}
+
+BOOL PKConsumeClearAllToken(id object) {
+  if (![object isKindOfClass:NSString.class]) return NO;
+  NSString *note = object;
+  if (![note hasPrefix:kClearAllTokenPrefix]) return NO;
+  NSString *token = [note substringFromIndex:kClearAllTokenPrefix.length];
+  if (!IsLowerHexToken(token)) return NO;
+
+  const char *path = ClearAllTokenPath().fileSystemRepresentation;
+  if (!path) return NO;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return NO;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077) != 0) {
+    close(fd);
+    return NO;
+  }
+  time_t now = std::time(nullptr);
+  bool expired = st.st_mtime > now + 5 || now - st.st_mtime > kClearAllTokenMaxAgeSeconds;
+  char stored[kClearAllTokenHexLen + 1];
+  size_t total = 0;
+  while (total < sizeof(stored)) {
+    ssize_t n = read(fd, stored + total, sizeof(stored) - total);
+    if (n < 0) {
+      close(fd);
+      return NO;
+    }
+    if (n == 0) break;
+    total += static_cast<size_t>(n);
+  }
+  close(fd);
+  if (expired) {
+    unlink(path);
+    return NO;
+  }
+  const char *expected = token.UTF8String;
+  if (total != kClearAllTokenHexLen || !expected) return NO;
+  unsigned char diff = 0;
+  for (size_t i = 0; i < kClearAllTokenHexLen; ++i) {
+    diff |= static_cast<unsigned char>(stored[i] ^ expected[i]);
+  }
+  if (diff != 0) return NO;
+  unlink(path);
+  return YES;
 }
 
 extern "C" intptr_t PKTransformStorage(int32_t, const uint8_t*, intptr_t, uint8_t*);
@@ -417,6 +529,17 @@ NSString *PKSelectionKeysError(NSString *keys) {
   return error.empty() ? nil : @(error.c_str());
 }
 
+const NSInteger PKDefaultHalfWidthMarks = ProjectKey::kDefaultHalfWidthMarks;
+
+NSArray<NSArray<NSArray<NSString *> *> *> *PKWidthMarks(void) {
+  NSMutableArray *marks = [NSMutableArray array], *symbols = [NSMutableArray array];
+  for (const auto &mark : ProjectKey::kWidthMarks) {
+    NSMutableArray *group = marks.count < ProjectKey::kPunctuationMarks ? marks : symbols;
+    [group addObject:@[ @(mark[0]), @(mark[1]), @(mark[2]) ]];
+  }
+  return @[ marks, symbols ];
+}
+
 NSArray<NSNumber *> *PKFindSettings(NSString *query, NSString *settings) {
   NSMutableArray<NSNumber *> *lines = [NSMutableArray array];
   for (size_t line : ProjectKey::FindSettings(query.UTF8String, settings.UTF8String)) [lines addObject:@(line)];
@@ -558,6 +681,10 @@ void PKLaunchSettingsApp(BOOL welcome) {
     PKCandidateSizeKey : @0,
   }];
   [PKDefaults() registerDefaults:defaults];
+  // 標點寬度 was the switch 半形標點: its stored YES becomes 半形, a number as the settings window reads it.
+  if ([PKDefaults() objectForKey:PKHalfWidthPunctuationKey] == (__bridge id)kCFBooleanTrue) {
+    [PKDefaults() setInteger:1 forKey:PKHalfWidthPunctuationKey];
+  }
 }
 
 @end

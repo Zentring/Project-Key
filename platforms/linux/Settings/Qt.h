@@ -16,11 +16,14 @@
 #include "Messages.h"
 #include "Rows.h"
 
+Q_DECLARE_METATYPE(std::function<void()>)  // languageRefresh; Qt 6 needs no declaration
+
 using namespace ProjectKey::SettingsRows;
 
 class QApplication;
 class QListWidget;
 class QScrollArea;
+class QStackedWidget;
 
 // QtShared.cpp
 QString Text(const QVariant& value);
@@ -29,7 +32,7 @@ bool WriteConfig(QDBusInterface& controller, const QString& key, const QString& 
 void Unsaved(QWidget* control);
 void ClearLayout(QLayout* layout);
 QLabel* DimLabel(const QString& text);
-void TranslateWindow(QWidget& window);
+void TranslateWindow(QWidget& window);  // calls a widget's languageRefresh property too
 QComboBox* LanguageChoice(QWidget& window);
 
 // QtUpdates.cpp
@@ -57,6 +60,10 @@ QWidget* AddOnRow(QNetworkAccessManager& network, const AddOn& addOn, std::funct
 
 // QtLearning.cpp
 void ShowLearningRecords(QWidget* parent);
+
+// QtLicenses.cpp
+// 授權's page, over the one the stack shows.
+void OpenLicenses(QStackedWidget* stack);
 
 // QtSearch.cpp
 // Puts the search over sidebar, which lists the pages. Call it once they are filled and before TranslateWindow.

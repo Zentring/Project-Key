@@ -539,8 +539,7 @@ void JapaneseComposer::setCursor(size_t cursor) {
 }
 
 void JapaneseComposer::setUserChoices(std::shared_ptr<UserChoices> userChoices) {
-  userChoices_ = std::move(userChoices);
-  decoder_.setUserChoices(userChoices_);
+  userChoices_ = std::move(userChoices);  // not the decoder's: useLearned applies them
   walk();
 }
 
@@ -712,6 +711,8 @@ Segment JapaneseComposer::initialConversion() const {
 
 std::optional<Segment> JapaneseComposer::conversionSpan(size_t start, size_t end) const {
   if (start >= end || end > grid_.length()) return {};
+  // The word shown, which learning or the sentence model may have put over the dictionary's first.
+  if (auto shown = segmentFrom(start); shown && shown->length == end - start) return shown;
   if (end - start <= Formosa::Gramambular2::ReadingGrid::kMaximumSpanLength) {
     const auto& node = grid_.spans()[start].nodeOf(end - start);
     if (node) return Segment{node->value(), node->reading(), start, end - start, false, node->isOverridden()};
@@ -937,6 +938,31 @@ void JapaneseComposer::setSentenceModel(std::shared_ptr<const SentenceModel> sen
   walk();
 }
 
+// Puts the words picked before (UserChoices::kanaChoice) in the segments the sentence came out in.
+// shortcut: a pick made on a resized segment comes back only where the walk makes the same segment.
+void JapaneseComposer::useLearned() {
+  if (!userChoices_) return;
+  std::string previous;
+  for (size_t i = 0; i < segments_.size(); ++i) {
+    Segment& segment = segments_[i];
+    if (!segment.chosen && !lm_->isUserPhrase(segment.reading, segment.text)) {
+      std::string word = userChoices_->kanaChoice(previous, segment.reading);
+      // The dictionary may have changed since, or the user excluded the word.
+      auto known = [&] {
+        auto words = lm_->getUnigrams(segment.reading);
+        return std::any_of(words.begin(), words.end(), [&](const auto& unigram) { return unigram.value() == word; });
+      };
+      if (!word.empty() && known()) {
+        segment.text = word;
+        segment.doubtful = false;
+        std::erase(segmentWords_[i], word);
+        segmentWords_[i].insert(segmentWords_[i].begin(), word);
+      }
+    }
+    previous = segment.reading;
+  }
+}
+
 void JapaneseComposer::walk() {
   if (lm_ && !FileReads::kComposersKeepPages) lm_->releasePages();
   segments_.clear();
@@ -1022,6 +1048,7 @@ void JapaneseComposer::walk() {
       segmentWords_ = std::move(ranked);
     }
   }
+  useLearned();
   if (traditional_ && !converting_) {
     for (auto& segment : segments_) {
       if (segment.reading.empty() || segment.reading.front() == '_' || segment.chosen) continue;

@@ -68,6 +68,7 @@ class LatticeDecoder::Walk {
     std::vector<WalkState> states;
     InlineChars chars;
     bool rareReading = false;
+    bool macro = false;
     uint32_t label = 0;
   };
 
@@ -167,7 +168,7 @@ class LatticeDecoder::Walk {
   }
   void readContext();
   void addWord(const LatticeNode& node, const std::string& value, double unigramScore, bool applyReadingPrior,
-               size_t index = SIZE_MAX);
+               size_t index = SIZE_MAX, bool isMacro = false);
   void addRememberedWords(const LatticeNode& node, size_t unigramCount);
   void addSandhiWords(const LatticeNode& node, size_t unigramCount);
   void reach(Choice& choice, double floor);

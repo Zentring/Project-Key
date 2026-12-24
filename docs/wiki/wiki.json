@@ -8,6 +8,7 @@
     ["speech", []],
     ["platforms", ["macos", "windows", "windows-settings", "linux", "ios", "settings"]],
     ["quality", ["testing", "benchmark"]],
-    ["release", []]
+    ["release", []],
+    ["licenses", []]
   ]
 }

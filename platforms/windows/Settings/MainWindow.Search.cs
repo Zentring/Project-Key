@@ -16,15 +16,11 @@ public sealed partial class MainWindow {
   private readonly List<Setting> settings = new();
 
   // What a result shows, by the XAML's bindings.
-  private sealed class Found(string title, string page, Setting? setting) {
-    public string Title { get; } = title;
-    public string Page { get; } = page;
-    public Setting? Setting { get; } = setting;
-  }
+  private sealed record Found(string Title, string Page, Setting? Setting);
 
   // Before InterfaceLanguage.Bind translates the text.
   private void ListSettings() {
-    foreach (StackPanel page in PageHost.Children.OfType<StackPanel>()) {
+    foreach (StackPanel page in PageHost.Children.OfType<StackPanel>().Where(page => page != LicensesPage)) {
       NavigationViewItem item = Pages.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == page.Name);
       string group = "";
       void Add(Panel panel) {
@@ -52,18 +48,22 @@ public sealed partial class MainWindow {
   // Not one its page leaves out for now.
   private bool Offered(Setting setting) {
     if (setting.Item.Visibility == Visibility.Collapsed) return false;
-    for (FrameworkElement at = setting.Card; at.Parent != PageHost; at = (FrameworkElement)at.Parent)
+    // No parent until the pages load, and Bind searches before, as it translates the window.
+    for (FrameworkElement? at = setting.Card; at != null && at.Parent != PageHost; at = at.Parent as FrameworkElement)
       if (at.Visibility == Visibility.Collapsed) return false;
     return true;
   }
 
   private void ShowFound() {
+    // Only those offered: an exact match among the others would leave out the near ones.
+    List<Setting> offered = settings.Where(Offered).ToList();
     // A line break within a text would make it two settings.
-    string lines = string.Concat(settings.Select(setting => string.Join('\t', setting.Texts).Replace('\n', '\t') + '\n'));
+    string lines = string.Concat(offered.Select(setting => string.Join('\t', setting.Texts).Replace('\n', '\t') + '\n'));
     string numbers = FindSettings(SearchBox.Text, lines) ?? "";
-    List<Found> found = numbers.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(number => settings[int.Parse(number)])
-      .Where(Offered).Select(s => new Found(InterfaceLanguage.Text(s.Title), (string)s.Item.Content, s)).ToList();
+    List<Found> found = numbers.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(number => offered[int.Parse(number)])
+      .Select(s => new Found(InterfaceLanguage.Text(s.Title), (string)s.Item.Content, s)).ToList();
     if (found.Count == 0 && !string.IsNullOrWhiteSpace(SearchBox.Text)) found.Add(new Found(InterfaceLanguage.Text("沒有符合的設定"), "", null));
+    if (SearchBox.ItemsSource is List<Found> listed && listed.SequenceEqual(found)) return;  // the same ones again would flash
     SearchBox.ItemsSource = found;
   }
 
@@ -74,20 +74,26 @@ public sealed partial class MainWindow {
     if (args.OriginalSource is TextBox) ShowFound();
   }
 
+  // The card marked last, and which opening marked it.
+  private (SettingsCard? Card, int Opening) marked;
+
   private void OpenSetting(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) {
     if (args.ChosenSuggestion == null) ShowFound();
     var found = args.ChosenSuggestion as Found ?? (sender.ItemsSource as List<Found>)?.FirstOrDefault();
     if (found?.Setting is not { } setting) return;
     sender.IsSuggestionListOpen = false;
     Pages.SelectedItem = setting.Item;
+    if (showSubpage != null) ShowPage(setting.Item);  // from 關於's own sub page, still selected
     // Once the page is laid out.
     DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () => {
       SettingsCard card = setting.Card;
       card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.3 });
       (Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement(card) as Control)?.Focus(FocusState.Keyboard);
       card.BorderBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];  // a disabled card takes no focus
+      int opening = marked.Opening + 1;
+      marked = (card, opening);
       await Task.Delay(1500);
-      card.ClearValue(Control.BorderBrushProperty);
+      if (marked.Card != card || marked.Opening == opening) card.ClearValue(Control.BorderBrushProperty);  // not one opened again since
     });
   }
 

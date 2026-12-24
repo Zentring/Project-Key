@@ -1,6 +1,6 @@
 # 平台整合架構
 
-各平台共用 `core/engine` 的 C++ 引擎，平台層只負責接收按鍵、把結果寫回應用程式、繪製視窗與保存設定。本頁比較 macOS、Windows、Linux 與 iOS 如何載入引擎，以及文字、候選字、設定與資料各自經過哪條路徑。
+各平台共用 `core/engine` 的 C++ 引擎，平台層只負責接收按鍵、把結果寫回應用程式、繪製視窗與保存設定。
 
 ## 共用引擎的邊界
 
@@ -148,7 +148,7 @@ Windows 在建立連線時決定，其他兩個平台在處理按鍵時重新檢
 
 ## 整句重排的時機
 
-桌面平台先回應按鍵，再計算較慢的整句模型結果。macOS 與 Linux 將結果送回主佇列或主事件迴圈，由 `RefineCoordinator` 確認發出要求的 `Controller` 仍在且結果未過期。Windows 在回覆中設定 `refine` 旗標，文字服務套用該回覆後再以 `kRefine` 取得結果。iOS 建置腳本不加入 `sentence.bin`，中文輸入因此沒有這個階段。模型本身見[整句模型與背景重排](sentence-model.md)。
+桌面平台先回應按鍵，再計算較慢的整句模型結果。macOS 與 Linux 將結果送回主佇列或主事件迴圈，由 `RefineCoordinator` 確認發出要求的 `Controller` 仍在且結果未過期。Windows 在回覆中設定 `refine` 旗標，文字服務套用該回覆後再以 `kRefine` 取得結果。iOS 建置腳本不加入 `sentence.bin`，中文輸入沒有這個階段。模型本身見[整句模型與背景重排](sentence-model.md)。
 
 來源：[platforms/macos/Sources/InputController.mm:753-760]() [platforms/linux/Sources/ProjectKey.cpp:1434-1448]() [platforms/windows/Sources/Common/Protocol.h:66-70]() [platforms/ios/build.sh:16-23]()
 

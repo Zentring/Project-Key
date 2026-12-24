@@ -4,6 +4,8 @@
 
 #include "Releases.h"
 
+#include <winrt/Windows.Data.Json.h>
+
 #include <map>
 
 namespace ProjectKey::Settings10 {
@@ -68,6 +70,7 @@ class SettingsWindow : public XamlWindow {
 
   // The page of a pane's entry, to which the search counts the cards added until the next call.
   StackPanel BeginPage(const wchar_t* item);
+  void ShowPage(NavigationViewItem item);
   Style Resource(const wchar_t* key) const;
   void Group(StackPanel page, const char* title);
   // A string in the control's Tag is what else the search finds the card by, separated by tabs.
@@ -83,6 +86,7 @@ class SettingsWindow : public XamlWindow {
   void Bind(ComboBox box, const wchar_t* name, int fallback, std::vector<int> values = {});
   void BindLayout(ComboBox method, ComboBox layout, const wchar_t* name, int fallback, bool sameAsTraditional);
   void BindSwatches(StackPanel panel, TextBlock name, bool badge);
+  void BindWidthMarks(StackPanel panel, ComboBox controlPunctuation);
   // MainKeys.cpp: a button that records a shortcut when pressed.
   void BindHotkey(Controls::Primitives::ToggleButton button, const wchar_t* keyValue, const wchar_t* modsValue, int defaultVk,
                   int defaultMods, bool allowLoneModifier, std::function<void()> changed = nullptr);
@@ -103,6 +107,15 @@ class SettingsWindow : public XamlWindow {
   void LoadBundledChangelog();
   fire_and_forget CheckForUpdate();
   fire_and_forget InstallUpdate(ReleaseFile zip);
+
+  // MainLicenses.cpp.
+  void OpenLicenses(Control from);
+  void ShowLicenses(const hstring& from = {});
+  void ShowLicense(const Windows::Data::Json::JsonObject& item);
+  void AddLicenseText(const StackPanel& page, const Windows::Data::Json::JsonObject& text);
+  TextBlock SubpageHeading(const hstring& text);
+  StackPanel BeginSubpage(const hstring& title, std::function<void()> back);
+  void ReturnTo(double offset, Control from);
 
   fire_and_forget Restore();
   fire_and_forget ListMicrophones(ComboBox picker, Card card);
@@ -136,6 +149,10 @@ class SettingsWindow : public XamlWindow {
   ComboBox japanese_{nullptr}, statsShape_{nullptr}, statsLegends_{nullptr};
   StackPanel statsReport_{nullptr}, updateWhatsNew_{nullptr}, releaseHistory_{nullptr};
   Button clearStats_{nullptr}, restore_{nullptr};
+  Windows::Data::Json::JsonObject licenses_{nullptr};
+  std::function<void()> showSubpage_;  // draws the open one again; empty on the pane's own pages
+  Control openedLicenses_{nullptr};
+  double aboutOffset_ = 0, licensesOffset_ = 0;  // where 關於 and the list were left
   Card update_;
   ProgressBar updateProgress_{nullptr};
 };

@@ -113,7 +113,7 @@ classDiagram
 
 ## 一次按鍵的流程
 
-TSF 先以測試階段詢問輸入法是否要處理按鍵，再送出正式的按下事件；也有應用程式（例如 Chromium）直接呼叫後者。服務因此在測試階段就送出請求並保留回覆，正式階段沿用同一份，確保每個按鍵只讓引擎處理一次。`keyDown()` 依序嘗試語音鍵、繁簡切換快捷鍵、修飾鍵與送出後重選的按鍵，都不符合才送出 `kKeyDown`。
+TSF 先以測試階段詢問輸入法是否要處理按鍵，再送出正式的按下事件；也有應用程式（例如 Chromium）直接呼叫後者。所以服務在測試階段就送出請求並保留回覆，正式階段沿用同一份，確保每個按鍵只讓引擎處理一次。`keyDown()` 依序嘗試語音鍵、繁簡切換快捷鍵、修飾鍵與送出後重選的按鍵，都不符合才送出 `kKeyDown`。
 
 ```mermaid
 sequenceDiagram
@@ -138,7 +138,7 @@ sequenceDiagram
 
 `EditSession` 會先要求同步執行，遭拒時再改為非同步。取得錨點時依序嘗試游標、游標前一字、上次的錨點、GUI 游標與輸入欄位，因為不少應用程式無法回報所有位置。
 
-經由 IMM32 相容層運作的傳統文字框不提供文件內容，服務因此讀不到游標前的文字。這類欄位在英文模式下不顯示轉換成注音的提示，Tab 也照常交給應用程式。
+經由 IMM32 相容層運作的傳統文字框不提供文件內容，服務讀不到游標前的文字。這類欄位在英文模式下不顯示轉換成注音的提示，Tab 也照常交給應用程式。
 
 來源：[platforms/windows/Sources/TextService/TextService.cpp:512-555]() [platforms/windows/Sources/TextService/TextService.cpp:47-59]() [platforms/windows/Sources/TextService/TextService.cpp:784-959]() [platforms/windows/Sources/TextService/TextService.cpp:1164-1213]() [platforms/windows/Sources/TextService/TextService.cpp:1292-1395]() [platforms/windows/Sources/TextService/TextService.cpp:1647-1753]()
 

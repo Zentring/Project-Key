@@ -163,7 +163,9 @@ void Controller::hidePanel() {
   client_.hidePanel();
 }
 
-void Controller::spell(Composition& composition) const {
+void Controller::spell(Composition& composition, std::string* learning) const {
+  if (learning) learning->clear();
+  size_t learnCaret = 0;
   Romanization romanization = RomanizationOf(spec_.keyboardLayout);
   size_t count = composer_->readingCount(), cursor = composer_->cursor();
   std::u16string text;
@@ -190,6 +192,10 @@ void Controller::spell(Composition& composition) const {
     bool asLetters = letters.size() == segment.length &&
                      std::none_of(letters.begin(), letters.end(), [](const std::string& l) { return l.empty(); });
     if (asLetters) {
+      if (learning) {
+        *learning += ' ';
+        if (cursor > segment.start) learnCaret = learning->size();
+      }
       bool selected = choosing_ && activeStart_ == segment.start && static_cast<size_t>(selection_) < candidates_.size();
       if (selected && !keys) {
         const auto& word = candidates_[selection_];
@@ -235,6 +241,18 @@ void Controller::spell(Composition& composition) const {
         starts[segment.start + i] = perSyllable ? start + static_cast<uint32_t>(i) : start;
         ends[segment.start + i] = perSyllable ? start + static_cast<uint32_t>(i) + 1 : static_cast<uint32_t>(text.size());
       }
+      if (learning) {
+        *learning += segment.macro ? " " : segment.text;
+        if (cursor >= segment.start + segment.length || (segment.macro && cursor > segment.start)) {
+          learnCaret = learning->size();
+        } else if (cursor > segment.start) {
+          size_t pos = 0;
+          for (size_t i = segment.start; i < cursor && pos < segment.text.size(); ++i) {
+            NextCodePoint(segment.text, pos);
+          }
+          learnCaret = learning->size() - segment.text.size() + pos;
+        }
+      }
     }
   }
   uint32_t caret = cursor > 0 ? ends[cursor - 1] : 0;
@@ -245,6 +263,7 @@ void Controller::spell(Composition& composition) const {
     std::u16string inserted = (before ? u" " : u"") + pending + (after ? u" " : u"");
     text.insert(caret, inserted);
     caret += static_cast<uint32_t>(inserted.size()) - (after ? 1 : 0);
+    if (learning) learning->insert(learnCaret, 1, ' ');
   }
   composition.text = ToUtf8(text);
   composition.caret = caret;
@@ -270,8 +289,11 @@ void Controller::spell(Composition& composition) const {
 // stays visible (and Enter sends it so); its word shows once the syllable closes, and
 // in the candidates. Not while choosing, where the text is what is chosen, unless the
 // candidates are always open, nor where Enter sends its word (spec_.openWord).
-Controller::MarkedText Controller::markText(std::optional<size_t> typing, PanelContent& proof) const {
+Controller::MarkedText Controller::markText(std::optional<size_t> typing, PanelContent& proof,
+                                              std::u16string* learning) const {
   MarkedText marked;
+  if (learning) learning->clear();
+  uint32_t learnCaret = 0;
   const size_t cursor = composer_->cursor();
   const bool showsWord = (choosing_ && !env_.candidatesAlwaysOpen) || (spec_.openWord && !japanese_);
   const std::u16string open = showsWord ? u"" : ToUtf16(composer_->shownReading());
@@ -322,19 +344,38 @@ Controller::MarkedText Controller::markText(std::optional<size_t> typing, PanelC
       if (marked.hasActive && marked.activeStart == marked.text.size()) marked.activeLength += marked.openGrowth;  // chosen, it is chosen as its Zhuyin
     }
     marked.text += text;
+    if (learning) {
+      const std::u16string part = segment.macro ? u" " : text;
+      const uint32_t partLen = static_cast<uint32_t>(part.size());
+      if (cursor >= segment.start + segment.length) {
+        learnCaret += partLen;
+      } else if (cursor > segment.start) {
+        learnCaret += (!segment.macro && length == segment.length)
+                          ? static_cast<uint32_t>(cursor - segment.start) + (spliced ? marked.openGrowth : 0)
+                          : partLen;
+      }
+      *learning += part;
+    }
   }
   marked.pending = ToUtf16(composer_->pendingReading());
   const uint32_t pendingUnits = static_cast<uint32_t>(marked.pending.size());
   marked.text.insert(marked.caret, marked.pending);
+  if (learning) learning->insert(learnCaret, marked.pending);
   if (marked.hasActive && marked.activeStart >= marked.caret) marked.activeStart += pendingUnits;
   marked.caret += pendingUnits;
   return marked;
 }
 
-std::string Controller::shownText() const {
-  if (composer_->isEmpty()) return {};
+std::string Controller::shownText(std::string* learning) const {
+  if (composer_->isEmpty()) {
+    if (learning) learning->clear();
+    return {};
+  }
   PanelContent proof;
-  return ToUtf8(markText(std::nullopt, proof).text);
+  std::u16string learn;
+  MarkedText marked = markText(std::nullopt, proof, learning ? &learn : nullptr);
+  if (learning) *learning = ToUtf8(learn);
+  return ToUtf8(marked.text);
 }
 
 std::optional<Controller::SyllableSelection> Controller::selectedSyllables() const {

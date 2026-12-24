@@ -281,7 +281,7 @@ Copy-Item $Icon "$Out\Settings"
 if (Test-Path "$PSScriptRoot\..\..\core\data\contributors") {
   Copy-Item "$PSScriptRoot\..\..\core\data\contributors" "$Out\Settings" -Recurse -Force
 }
-Copy-Item "$PSScriptRoot\..\..\core\data\changelog.json" "$Out\Settings" -Force
+Copy-Item "$PSScriptRoot\..\..\core\data\changelog.json", "$PSScriptRoot\..\..\core\data\licenses.json" "$Out\Settings" -Force
 
 # The settings app for Windows 10 (C++/WinRT on the system's own XAML), into Settings10\: the same
 # windows where WinUI 3 is not the system's look (Common/Win.h SettingsExe).
@@ -295,7 +295,7 @@ Invoke-Native link.exe @LinkFlags /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTI
 if (Test-Path "$PSScriptRoot\..\..\core\data\contributors") {
   Copy-Item "$PSScriptRoot\..\..\core\data\contributors" "$Out\Settings10" -Recurse -Force
 }
-Copy-Item "$PSScriptRoot\..\..\core\data\changelog.json" "$Out\Settings10" -Force
+Copy-Item "$PSScriptRoot\..\..\core\data\changelog.json", "$PSScriptRoot\..\..\core\data\licenses.json" "$Out\Settings10" -Force
 
 # The dictionary, McBopomofo's license, and from tools/bigram-trainer if it was
 # trained, the dictionary with the words McBopomofo lacks (replacing McBopomofo's)
@@ -303,6 +303,7 @@ Copy-Item "$PSScriptRoot\..\..\core\data\changelog.json" "$Out\Settings10" -Forc
 if (Test-Path "$Trained\data.txt") { Copy-Item "$Trained\data.txt" $Out } else { Copy-Item $Data $Out }
 Invoke-Native uv run --no-project --python 3.12 "$PSScriptRoot\..\..\tools\compile-lexicon.py" "$Out\data.txt" "$Out\data.txt.pklx"
 Copy-Item "$Mcb\LICENSE.txt" "$Out\McBopomofo-LICENSE.txt"
+Copy-Item "$PSScriptRoot\..\..\THIRD_PARTY_NOTICES.md" $Out  # the notices of what is linked in, as their licenses ask
 Copy-Item "$PSScriptRoot\..\..\core\data\emoji.txt", "$PSScriptRoot\..\..\core\data\EMOJI-NOTICE.txt" $Out  # the emoji, and the license of their annotations
 Copy-Item "$PSScriptRoot\..\..\core\data\english-words.txt", "$PSScriptRoot\..\..\core\data\SCOWL-LICENSE.txt" $Out  # the English words typed among Zhuyin, and their license
 Copy-Item "$PSScriptRoot\..\..\core\data\TSCharacters.txt", "$PSScriptRoot\..\..\core\data\OPENCC-LICENSE.txt" $Out  # OpenCC's table for 簡體中文, and its license

@@ -1,6 +1,6 @@
 # macOS
 
-macOS 版是以 InputMethodKit 實作的沙盒化輸入法 App，另有獨立的設定 App 與數個輔助程式。本頁說明這些程式的分工、按鍵處理流程、候選字定位，以及沙盒與更新機制。
+macOS 版是以 InputMethodKit 實作的沙盒化輸入法 App，另有獨立的設定 App 與數個輔助程式。
 
 ## 程式組成
 
@@ -67,7 +67,7 @@ flowchart TD
 
 `ClientAdapter` 將引擎的 `Composition` 轉成標記文字，並標示正在選字的區段。部分操作需要取代游標前已送出的字，例如把誤打的英文還原成注音，此時以取代範圍交給 `setMarkedText:`。
 
-終端機無法收回已送給 shell 的文字，清單中的終端機因此不提供這類操作。iTerm2 是例外：它忽略取代範圍，但會把插入的文字原樣送到終端機，所以改送對應數量的 `DEL` 字元。送出後重選需要可靠的游標前文字，而且不能有選取範圍，因此這些終端機與 iTerm2 都不提供。
+終端機無法收回已送給 shell 的文字，所以清單中的終端機不提供這類操作。iTerm2 是例外：它忽略取代範圍，但會把插入的文字原樣送到終端機，所以改送對應數量的 `DEL` 字元。送出後重選需要可靠的游標前文字，而且不能有選取範圍，因此這些終端機與 iTerm2 都不提供。
 
 來源：[platforms/macos/Sources/InputController.mm:914-982]() [platforms/macos/Sources/InputController.mm:1123-1165]()
 
@@ -81,7 +81,7 @@ flowchart TD
 2. 行內字元的位置資訊。
 3. 往前尋找有位置資訊的字，再依字寬推算。
 
-Electron、Qt 等應用程式可能在按鍵事件結束後才完成版面配置。`scheduleAnchorRefresh` 因此在 24 毫秒後重新查詢，並以修訂編號捨棄過期結果，避免移動其他輸入欄位的視窗。
+Electron、Qt 等應用程式可能在按鍵事件結束後才完成版面配置。所以 `scheduleAnchorRefresh` 會在 24 毫秒後重新查詢，並以修訂編號捨棄過期結果，避免移動其他輸入欄位的視窗。
 
 來源：[platforms/macos/Sources/CandidatePanel.mm:90-122]() [platforms/macos/Sources/CandidatePanel.mm:800-811]() [platforms/macos/Sources/InputController.mm:984-1077]() [platforms/macos/Sources/InputController.mm:1171-1301]()
 
@@ -116,7 +116,7 @@ flowchart TD
 
 `build.sh` 收錄引擎資料夾內的所有 `.cpp`，編譯引擎與兩個 App，將可用的模型放入套件，並由內而外簽章。`install.sh` 先把新版本複製到目的地旁的暫存位置，再替換舊版，避免系統啟動只複製到一半的套件。`package.sh` 產生安裝到使用者家目錄的 `.pkg`，不需要管理員密碼。
 
-輸入法在沙盒內無法更新系統的輸入來源快取，註冊因此交給 `ProjectKeyRegister`。相依套件與模型的準備方式見[從原始碼建置](build.md)。
+輸入法在沙盒內無法更新系統的輸入來源快取，所以註冊交給 `ProjectKeyRegister`。相依套件與模型的準備方式見[從原始碼建置](build.md)。
 
 輸入法啟動時與之後每 24 小時檢查一次新版本，可在設定中關閉。更新服務的介面不接受呼叫端提供的網址或路徑，並驗證版本格式、下載網址、SHA-256 與檔案大小欄位。結果用於輸入法選單中的更新項目。實際更新由設定 App 進行：它把 `.pkg` 下載到自己的快取資料夾，核對 SHA-256 後交給系統的安裝程式。發行流程見[發行與更新](release.md)。
 

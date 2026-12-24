@@ -14,5 +14,6 @@ for test in ComposerTest ControllerTest; do
 done
 "$BUILD/RowsTest"
 "$BUILD/DictationShortcutTest"
+"$BUILD/CommitBatchTest"
 "$BUILD/PoolStressTest" 5
 sh ./test-profile.sh

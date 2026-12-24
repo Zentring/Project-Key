@@ -10,9 +10,9 @@ struct Search {
     std::string title;
     const char* page;
     GtkWidget* row;
+    std::string line;  // as FindSettings takes it
   };
   std::vector<Setting> settings;
-  std::string lines;  // FindSettings's list of them
   GtkWidget* entry = gtk_search_entry_new();
   GtkWidget* side = gtk_stack_new();  // "pages", "results", "none"
   GtkWidget* results = gtk_list_box_new();
@@ -33,14 +33,14 @@ void AddSettings(Search* search, GtkWidget* widget, const char* page, std::strin
     if (!ADW_IS_ACTION_ROW(widget) || g_object_get_data(G_OBJECT(widget), "not-setting")) return;  // a past release too
     std::string title = text(widget, "title");
     std::vector<std::string> line = {title, page, group, text(widget, "subtitle")};
-    if (ADW_IS_COMBO_ROW(widget)) {
-      GListModel* options = adw_combo_row_get_model(ADW_COMBO_ROW(widget));
-      for (guint i = 0; i < g_list_model_get_n_items(options); i++)
-        line.push_back(gtk_string_list_get_string(GTK_STRING_LIST(options), i));
-    }
+    GtkWidget* control = adw_action_row_get_activatable_widget(ADW_ACTION_ROW(widget));
+    GListModel* options = ADW_IS_COMBO_ROW(widget)                 ? adw_combo_row_get_model(ADW_COMBO_ROW(widget))
+                          : control && GTK_IS_DROP_DOWN(control) ? gtk_drop_down_get_model(GTK_DROP_DOWN(control))  // 介面語言
+                                                                 : nullptr;
+    for (guint i = 0; options && i < g_list_model_get_n_items(options); i++)
+      line.push_back(gtk_string_list_get_string(GTK_STRING_LIST(options), i));
     if (auto* more = static_cast<char*>(g_object_get_data(G_OBJECT(widget), "search-options"))) line.push_back(more);
-    search->lines += ProjectKey::SettingLine(line);
-    search->settings.push_back({title, page, widget});
+    search->settings.push_back({title, page, widget, ProjectKey::SettingLine(line)});
     return;
   }
   for (auto* child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) AddSettings(search, child, page, group);
@@ -52,9 +52,17 @@ void FillSearch(Search* search) {
   gtk_list_box_remove_all(GTK_LIST_BOX(search->results));
   std::string query = gtk_editable_get_text(GTK_EDITABLE(search->entry));
   bool any = false;
-  for (size_t found : ProjectKey::FindSettings(query, search->lines)) {
+  // Without those that apply only with another setting on: an exact match among them would leave out the near ones.
+  std::vector<size_t> shown;
+  std::string lines;
+  for (size_t i = 0; i < search->settings.size(); i++) {
+    if (!gtk_widget_get_visible(search->settings[i].row)) continue;
+    shown.push_back(i);
+    lines += search->settings[i].line;
+  }
+  for (size_t line : ProjectKey::FindSettings(query, lines)) {
+    const size_t found = shown[line];
     const Search::Setting& setting = search->settings[found];
-    if (!gtk_widget_get_visible(setting.row)) continue;  // it applies only with another setting on
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     for (const char* text : {setting.title.c_str(), setting.page}) {
       GtkWidget* label = gtk_label_new(Interface::Tr(text));
@@ -81,6 +89,7 @@ void OpenSetting(Search* search, GtkListBoxRow* result) {
   for (int i = 0; auto* row = gtk_list_box_get_row_at_index(search->pages, i); i++) {
     if (g_str_equal(g_object_get_data(G_OBJECT(row), "page"), setting.page)) gtk_list_box_select_row(search->pages, row);
   }
+  ShowSettings(setting.row);
   // Once the page is laid out.
   g_idle_add_full(G_PRIORITY_LOW, +[](gpointer data) -> gboolean {
     auto* row = GTK_WIDGET(data);
@@ -89,10 +98,14 @@ void OpenSetting(Search* search, GtkListBoxRow* result) {
       gtk_widget_grab_focus(row);
       gtk_window_set_focus_visible(GTK_WINDOW(window), true);
       gtk_widget_add_css_class(row, "accent");  // a disabled row takes no focus
-      g_timeout_add_full(G_PRIORITY_DEFAULT, 1500, +[](gpointer data) -> gboolean {
+      // Opened again, it is marked for the whole time again.
+      if (guint marked = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "search-mark"))) g_source_remove(marked);
+      guint mark = g_timeout_add_full(G_PRIORITY_DEFAULT, 1500, +[](gpointer data) -> gboolean {
         gtk_widget_remove_css_class(GTK_WIDGET(data), "accent");
+        g_object_set_data(G_OBJECT(data), "search-mark", nullptr);
         return G_SOURCE_REMOVE;
       }, g_object_ref(row), g_object_unref);
+      g_object_set_data(G_OBJECT(row), "search-mark", GUINT_TO_POINTER(mark));
     }
     return G_SOURCE_REMOVE;
   }, g_object_ref(setting.row), g_object_unref);

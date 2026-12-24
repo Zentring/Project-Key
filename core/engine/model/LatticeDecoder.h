@@ -34,6 +34,7 @@ struct Segment {
   size_t length = 0;    // in composer units
   bool doubtful = false;
   bool chosen = false;  // picked from the candidates
+  bool macro = false;   // resolved from a macro (excluded from personal learning)
   bool operator==(const Segment&) const = default;
 };
 
@@ -50,6 +51,7 @@ struct LatticeNode {
   size_t unitCount = 1;  // syllable count (1 = single-syllable word)
   std::string reading;   // canonical reading string (e.g. "ㄋㄧˇ-ㄏㄠˇ", "ㄕ*-ㄕ*", "_punctuation_,")
   bool overridden = false;
+  bool overrideMacro = false;
   bool punctuation = false;
   double overrideScore = 0.0;
   double overrideLift = 0.0;

@@ -12,7 +12,7 @@ n-gram 只看前面一兩個詞，難以處理距離較遠的線索。`SentenceM
 
 走訪分數仍包含詞庫、n-gram 與個人化結果，因此模型不能單獨決定句子。沒有載入 `sentence.bin` 時，重排階段不執行。
 
-模型的詞表不含數字，訓練文字也在數字處斷句。因此 `UnreadToken()` 把一串數字換成句尾符號，數字後還有文字時，最後一個數字改用句首符號；夾在兩個數字之間的小數點視為同一串。其他不在詞表內的字使用未知符號。每個字仍對應一個符號，字的位置與符號位置因此相同。
+模型的詞表不含數字，訓練文字也在數字處斷句。因此 `UnreadToken()` 把一串數字換成句尾符號，數字後還有文字時，最後一個數字改用句首符號；夾在兩個數字之間的小數點視為同一串。其他不在詞表內的字使用未知符號。每個字仍對應一個符號，所以字的位置與符號位置相同。
 
 來源：[core/engine/model/SentenceModel.h:1-6]() [core/engine/model/LatticeDecoder.h:103-104]() [core/engine/model/LatticeDecoder.cpp:179-191]() [core/engine/model/SentenceRerank.cpp:42-51]() [core/engine/model/SentenceRerank.cpp:384-392]() [core/engine/model/SentenceModel.cpp:1116-1158]()
 
@@ -52,7 +52,7 @@ flowchart TD
 
 權重留在唯讀映射中，標頭、偏差值與縮放係數則複製到記憶體。Apple 平台使用 Accelerate，其他平台使用 `ThreadPool.h` 的執行緒池，以及 `SentenceKernels.h` 中依 CPU 指令集選擇的矩陣核心（AVX2、AVX-512、NEON 或一般 C++）。
 
-Linux 執行模型時逐層讀入頁面，跑完一層就釋放，常駐記憶體因此不必容納整個檔案。Windows 也有逐層處理的路徑。Apple 晶片的 macOS 在組字期間保留頁面，停止打字或記憶體不足時才釋放。
+Linux 執行模型時逐層讀入頁面，跑完一層就釋放，常駐記憶體不必容納整個檔案。Windows 也有逐層處理的路徑。Apple 晶片的 macOS 在組字期間保留頁面，停止打字或記憶體不足時才釋放。
 
 來源：[core/engine/model/SentenceModel.cpp:32-48]() [core/engine/model/SentenceModel.cpp:131-212]() [core/engine/model/SentenceModel.cpp:214-336]() [core/engine/model/SentenceKernels.h:1-49]() [core/engine/model/ThreadPool.h:1-38]() [core/engine/model/SentenceModel.cpp:664-701]() [core/engine/model/SentenceModel.cpp:836-864]() [platforms/macos/Sources/InputController.mm:746-752]()
 

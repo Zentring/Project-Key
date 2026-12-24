@@ -51,8 +51,8 @@ std::filesystem::path ModelsDirectory() {
   return PKInputMethodBundle().resourcePath.fileSystemRepresentation ?: "";
 }
 
-void Post(NSString *name) {
-  [NSDistributedNotificationCenter.defaultCenter postNotificationName:name object:nil userInfo:nil deliverImmediately:YES];
+void Post(NSString *name, NSString *object = nil) {
+  [NSDistributedNotificationCenter.defaultCenter postNotificationName:name object:object userInfo:nil deliverImmediately:YES];
 }
 
 }  // namespace
@@ -161,7 +161,7 @@ void PKShowSettings(void) {
         return;
       }
     }
-    Post(PKClearChoicesNotification);  // the input method also forgets the choices it holds in memory
+    Post(PKClearChoicesNotification, PKWriteClearAllToken());  // the input method also forgets choices and unsaved stats
   }, [[PKInstalledModels alloc] init]);
 }
 

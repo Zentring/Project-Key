@@ -482,7 +482,7 @@ class Connection : public Session {
     if (trace_) acquired_ = Clock::now();
     switch (message.type) {
       case Protocol::Request::kClearChoices:
-        if (FromSettings(pipe_)) ClearChoices(gEnvironment);
+        if (FromSettings(pipe_)) ClearChoices(gEnvironment, /*clearStats=*/true);
         break;
       case Protocol::Request::kReloadModels:
       case Protocol::Request::kReloadSpeech:

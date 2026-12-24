@@ -994,7 +994,7 @@ static UIFont *SymbolFont(NSString *symbol) {
   [super viewWillAppear:animated];
   NSInteger request = [SharedDefaults() integerForKey:kClearChoicesRequestKey];
   if (request != [NSUserDefaults.standardUserDefaults integerForKey:kClearedChoicesKey]) {
-    ProjectKey::ClearChoices(SharedEnvironment());
+    ProjectKey::ClearChoices(SharedEnvironment(), /*clearStats=*/false);
     [NSUserDefaults.standardUserDefaults setInteger:request forKey:kClearedChoicesKey];
   }
   NSUserDefaults *defaults = SharedDefaults();

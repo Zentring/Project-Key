@@ -517,7 +517,7 @@ std::shared_ptr<TonelessIndex> TonelessIndex::Build(const Lexicon& lexicon) {
     p.extraIndex = wordId;
     p.score = score;
     p.packedTones = PackTones(tones, count);
-    if (word.starts_with(kMacroPrefix)) p.flags |= kFlagMacro;
+    if (IsMacro(word)) p.flags |= kFlagMacro;
     buildNodes[cur].postings.push_back(p);
   });
   lexicon.releasePages();
@@ -658,7 +658,12 @@ bool TonelessIndex::decodePosting(const Posting& p, const Lexicon& lexicon, std:
   if (p.extraIndex != UINT32_MAX) {
     if (!lexicon.flat_.decodeReading(p.lineOffset, readingOut)) return false;
     rawOut.assign(lexicon.flat_.word(p.extraIndex));
-    wordOut = (p.flags & kFlagMacro) ? ConvertMacro(rawOut) : rawOut;
+    if (p.flags & kFlagMacro) {
+      wordOut = lexicon.convertMacro(rawOut);
+      if (wordOut == rawOut) return false;
+    } else {
+      wordOut = rawOut;
+    }
     return !rawOut.empty();
   }
   if (!lexicon.file_.data() || p.lineOffset >= lexicon.file_.length()) return false;
@@ -675,7 +680,8 @@ bool TonelessIndex::decodePosting(const Posting& p, const Lexicon& lexicon, std:
   readingOut.assign(slice.substr(0, sp1));
   rawOut.assign(slice.substr(sp1 + 1, sp2 - sp1 - 1));
   if (p.flags & kFlagMacro) {
-    wordOut = ConvertMacro(rawOut);
+    wordOut = lexicon.convertMacro(rawOut);
+    if (wordOut == rawOut) return false;
   } else {
     wordOut = rawOut;
   }

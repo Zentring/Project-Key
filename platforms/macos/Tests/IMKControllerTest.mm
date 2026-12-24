@@ -341,10 +341,13 @@ static void CheckModeIndicatorAnchor() {
 
 int main() {
   @autoreleasepool {
+    // A failed assert ends a run before it takes its settings back, and they stay for the next run on this Mac.
+    for (NSString *key in NSUserDefaults.standardUserDefaults.dictionaryRepresentation) {
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    }
     [NSApplication sharedApplication];
     CheckCandidateAnchor();
     CheckModeIndicatorAnchor();
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ProofPreview"];
     // These steps choose after the cursor; macOS defaults to before it.
     [NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"CandidatePosition"];
     // These steps type toneless syllables in a row.
@@ -1146,6 +1149,45 @@ int main() {
       assert([PKCandidatePanel.shared valueForKey:@"morphTimer"] == nil);
       while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
 
+      // #163: moving through an open list at the first character keeps the panel in place while the
+      // host reports a stale position during keyDown, and still follows a real move while the key repeats.
+      const NSRect settled = NSMakeRect(620, 420, 0, 20);
+      asyncRect = settled;
+      Type(controller, client, @"su3cl3");
+      assert([controller handleEvent:Key(@"", kVK_Home) client:client]);
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      waitForCandidates();
+      asyncRect = NSMakeRect(4, -20, 0, 20);
+      assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, settled));
+      // Nor does one that lasts until the first check after each key (24 ms), but not the second (48 ms).
+      __block NSDate *pressed;
+      client.lineRectForIndex = ^NSRect(NSUInteger) {
+        return -pressed.timeIntervalSinceNow < 0.04 ? NSMakeRect(4, -20, 0, 20) : settled;
+      };
+      for (int press = 0; press < 2; ++press) {
+        pressed = NSDate.date;
+        assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+        assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, settled));
+      }
+      // Repeated keys can confirm it, but releasing the key brings the panel back.
+      for (int press = 0; press < 5; ++press) {
+        pressed = NSDate.date;
+        assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+      }
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, settled));
+      client.lineRectForIndex = ^NSRect(NSUInteger) { return asyncRect; };
+      asyncRect = NSMakeRect(620, 460, 0, 20);
+      for (int press = 0; press < 10 && !NSEqualRects(PKCandidatePanel.shared.anchorRect, asyncRect); ++press) {
+        assert([controller handleEvent:Key(@"", kVK_DownArrow) client:client]);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];  // the fastest key repeat
+      }
+      assert(NSEqualRects(PKCandidatePanel.shared.anchorRect, asyncRect));
+      while (client.marked.length) assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+
       // At the start of a composition (panelCaret == 0), fall back to the first grapheme's
       // glyph bounds when zero-length firstRectForCharacterRange: returns NSZeroRect.
       [PKCandidatePanel.shared hide];
@@ -1219,6 +1261,21 @@ int main() {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:PKSimplifiedToggleKey];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:PKSimplifiedKeyCodeKey];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:PKSimplifiedModifiersKey];
+
+    // #182: Ctrl+Shift+; types ： from the characters the system's layout gives the key, not the test's.
+    {
+      [NSUserDefaults.standardUserDefaults setInteger:1 forKey:PKControlPunctuationKey];
+      CGEventRef press = CGEventCreateKeyboardEvent(nullptr, kVK_ANSI_Semicolon, true);
+      CGEventSetFlags(press, static_cast<CGEventFlags>(kCGEventFlagMaskControl | kCGEventFlagMaskShift));
+      NSEvent *colon = [NSEvent eventWithCGEvent:press];
+      CFRelease(press);
+      Type(controller, client, @"2u04sl3");  // 電腦, not 今天, which can expand to a date
+      BOOL handled = [controller handleEvent:colon client:client];
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:PKControlPunctuationKey];
+      assert(handled && [client.marked isEqualToString:@"電腦："]);
+      assert([controller handleEvent:Key(@"\x1b", kVK_Escape) client:client]);
+      assert(client.marked.length == 0);
+    }
 
     // Custom EmojiKey: ~ commits standalone ～ immediately, while custom Ctrl+E sets KeyEvent::emojiList.
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:PKEmojiListKey];

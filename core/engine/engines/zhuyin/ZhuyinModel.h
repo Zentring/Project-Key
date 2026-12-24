@@ -252,7 +252,7 @@ class ZhuyinModel : public Formosa::Gramambular2::LanguageModel {
 
  private:
   static constexpr size_t kCacheSize = 4096;
-  static bool IsMacro(const Unigram& unigram) { return unigram.rawValue().starts_with(kMacroPrefix); }
+  static bool IsMacro(const Unigram& unigram) { return ProjectKey::IsMacro(unigram.rawValue()); }
 
   struct Typed {
     std::string symbols;

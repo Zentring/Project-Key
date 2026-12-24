@@ -5,9 +5,9 @@ name: Wiki
 on:
   push:
     branches: [main]
-    paths: [docs/wiki/**, tools/wiki/**, .github/workflows/wiki.yml]
+    paths: [docs/wiki/**, tools/wiki/**, THIRD_PARTY_NOTICES.md, .github/workflows/wiki.yml]
   pull_request:
-    paths: [docs/wiki/**, tools/wiki/**, .github/workflows/wiki.yml]
+    paths: [docs/wiki/**, tools/wiki/**, THIRD_PARTY_NOTICES.md, .github/workflows/wiki.yml]
   workflow_dispatch:
 
 permissions:

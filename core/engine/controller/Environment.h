@@ -69,6 +69,8 @@ struct Environment {
   std::shared_ptr<const SentenceModel> sentences;  // reranks whole sentences (Composer::setSentenceModel)
   unsigned models = 0;  // counts UseNewestModels loads; controllers make a new composer when it changes
   std::shared_ptr<McBopomofo::UserOverrideModel> userModel;  // replaced by value to clear it
+  // 日's, made beside userModel: forgetting a pick clears it whole, which Zhuyin's must outlive.
+  std::shared_ptr<McBopomofo::UserOverrideModel> japaneseUserModel;
   // What the user typed, learned while choices are remembered (Setting::kRememberChoices) and
   // saved to personalPath after a commit, at most every kPersonalSaveSeconds and when a controller
   // deactivates; with an empty path it lives in memory only.
@@ -195,11 +197,15 @@ inline bool EnglishModeActive(const Environment& env) {
   return env.englishMode && env.settings && env.settings->flag(Setting::kEnglishMode);
 }
 
-// Whether 日 is what is typed: switched to, or with no 中 to be in, with its lexicon read, and not turned off since.
-inline bool JapaneseModeActive(const Environment& env) {
-  return env.japanese && !EnglishModeActive(env) && env.settings && env.settings->flag(Setting::kJapanese) &&
+// Whether 日 is the mode: switched to, or with no 中 to be in, and not turned off since. With 日 alone, true before the
+// first composition reads its lexicon.
+inline bool JapaneseModeChosen(const Environment& env) {
+  return !EnglishModeActive(env) && env.settings && env.settings->flag(Setting::kJapanese) &&
          (env.japaneseMode || !ChineseOn(*env.settings));
 }
+
+// Whether 日 is what is typed: its mode, with its lexicon read.
+inline bool JapaneseModeActive(const Environment& env) { return env.japanese && JapaneseModeChosen(env); }
 
 // Only automatic selection falls back to the other model when the chosen one fails to load (ChooseSpeechModel).
 inline constexpr int kAutomaticSpeech = 2;
@@ -269,8 +275,11 @@ inline std::string ModeLabel(const Environment& env) {
   return label;
 }
 
-// Forgets what the user chose and typed, in memory and in the saved file.
-void ClearChoices(Environment& env);
+// Forgets what the user chose and typed, in memory and in the saved file; with clearStats, also
+// the typing counts in memory once their file is gone.
+void ClearChoices(Environment& env, bool clearStats = false);
+// Empties the short-term models beside choices.txt, which may hold a choice deleted from it.
+void ClearRecentChoices(Environment& env);
 // Forgets only romanized/pinyin selection memory without affecting Zhuyin's.
 void ClearPinyinChoices(Environment& env);
 // pinyin-choices.txt, beside Environment::userChoicesPath.

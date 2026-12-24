@@ -4,6 +4,8 @@
 docs/wiki/wiki.json gives the page tree and the commit the pages describe. A page cites source as
 [path:10-20]() or [path](): the link goes to that commit on GitHub, and the build fails when the
 file or the lines do not exist there, or when a link to another page or heading is broken.
+licenses.md is only the opening of its page: THIRD_PARTY_NOTICES.md, which the settings windows show too,
+follows it as it is in this checkout, not at that commit.
 The palette and theme switch are gh-pages' own theme.css and theme.js, one level up.
 
 Usage:
@@ -31,6 +33,13 @@ SITE = "https://koukeneko.github.io/Project-Key/wiki/"
 CITE = re.compile(r"(?P<path>[^:]+?)(?::(?P<start>\d+)(?:-(?P<end>\d+))?)?")
 
 errors: list[str] = []
+
+
+def notices() -> str:
+    """The groups of THIRD_PARTY_NOTICES.md, without its opening and the rules for maintainers."""
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    text = text[text.index("\n## "):].partition("\n## 維護規則")[0]
+    return re.sub(r"\]\((?!https?://)", f"]({REPO}/blob/main/", text)
 
 
 def git(*args: str) -> subprocess.CompletedProcess:
@@ -92,8 +101,14 @@ class Page:
         self.cited: dict[str, str] = {}  # path -> url
         self.sections: list[list[str]] = []  # id, heading, text
         self.links: list[str] = []
+        self.files = [f"docs/wiki/{slug}.md"]  # what the page is made from
+        source = (PAGES / f"{slug}.md").read_text(encoding="utf-8")
+        if slug == "licenses":
+            source += notices()
+            self.files.append("THIRD_PARTY_NOTICES.md")
+            self.cited["THIRD_PARTY_NOTICES.md"] = f"{REPO}/blob/main/THIRD_PARTY_NOTICES.md"
         md = MarkdownIt("commonmark", {"html": False}).enable("table")
-        tokens = md.parse((PAGES / f"{slug}.md").read_text(encoding="utf-8"))
+        tokens = md.parse(source)
         seen: set[str] = set()
         for i, token in enumerate(tokens):
             if token.type == "heading_open":
@@ -109,7 +124,7 @@ class Page:
             elif token.type == "inline":
                 if tokens[i - 1].type != "heading_open":
                     text = plain(token)
-                    if not text.startswith("來源："):
+                    if not token.content.startswith("來源："):
                         self.sections[-1][2] += text + " "
                         self.description = self.description or text
                     elif tokens[i - 1].type == "paragraph_open":
@@ -209,7 +224,7 @@ def main() -> None:
     (out / "search.json").write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     urls = ""
     for page in pages:
-        changed = git("log", "-1", "--format=%cs", "--", f"docs/wiki/{page.slug}.md").stdout.decode().strip()
+        changed = git("log", "-1", "--format=%cs", "--", *page.files).stdout.decode().strip()
         lastmod = f"<lastmod>{changed}</lastmod>" if changed else ""  # a page not committed yet has no date
         urls += f"  <url><loc>{SITE}{page.href.removeprefix('./')}</loc>{lastmod}</url>\n"
     (out / "sitemap.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n', encoding="utf-8")

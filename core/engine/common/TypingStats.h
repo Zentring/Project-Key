@@ -57,9 +57,13 @@ class TypingStats {
 
   // After a focus change, notice a cleared snapshot before counting new input.
   void resume() {
-    if (!saved_ || dirty_) return;
+    if (saved_ && !dirty_ && missing()) *this = TypingStats(path_);
+  }
+
+  // No snapshot on disk: never saved, or deleted since. False when that cannot be told.
+  bool missing() const {
     std::error_code error;
-    if (!std::filesystem::exists(Path(path_), error) && !error) *this = TypingStats(path_);
+    return !std::filesystem::exists(Path(path_), error) && !error;
   }
 
   // Scan positions, independent of the active input source. Never store the
@@ -119,8 +123,7 @@ class TypingStats {
     if (!force && now - last_ < std::chrono::seconds(5)) return;
     last_ = now;
     // A settings window deleted the snapshot. Never recreate the old history.
-    std::error_code error;
-    if (saved_ && !std::filesystem::exists(Path(path_), error) && !error) {
+    if (saved_ && missing()) {
       *this = TypingStats(path_);
       return;
     }

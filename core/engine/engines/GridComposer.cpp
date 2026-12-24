@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "common/FileReads.h"
+#include "model/InputMacro.h"
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -99,7 +100,9 @@ void GridComposer::learnChoice(size_t start, size_t length, const std::string& r
   if (userModel_) {
     userModel_->observe(LatticeDecoder::UserKey(previousReading, previousValue, reading), value, LatticeDecoder::Now());
   }
-  if (userChoices_) {
+  if (userChoices_ && lm_->isJapanese()) {
+    userChoices_->observeKana(previousReading, reading, value);
+  } else if (userChoices_) {
     const auto& readings = grid_.readings();
     std::string nextSyl = (start + length < readings.size()) ? readings[start + length] : "";
     userChoices_->observe(hanContext, nextSyl, reading, value, displaced);
@@ -157,9 +160,11 @@ Lattice GridComposer::gridLattice(bool liftOverrides) const {
       ln.punctuation = !ln.reading.empty() && ln.reading[0] == '_';
       ln.overridden = node->isOverridden();
       if (ln.overridden) {
-        ln.overrideValue = node->value();
+        const auto current = node->currentUnigram();
+        ln.overrideValue = current.value();
+        ln.overrideMacro = IsMacro(current.rawValue());
         ln.overrideScore = node->score();
-        if (liftOverrides) ln.overrideLift = node->score() - node->currentUnigram().score();
+        if (liftOverrides) ln.overrideLift = node->score() - current.score();
       }
       if (!ln.overridden || !liftOverrides) {
         ln.unigramsRef = &node->unigrams();

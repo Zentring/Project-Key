@@ -127,11 +127,11 @@ bool Controller::composingSpace(bool empty) {
   }
   switch (env_.settings->get(Setting::kSpaceAction)) {
     case 1:  // 輸入空白
-      commit();
-      if (!typeFullWidth(' ')) insertText(" ");
+      commit(env_.fullWidth ? FullWidth(' ') : std::string(" "));
+      if (env_.fullWidth && !isComposing()) recentText_.clear();
       break;
     case 2:  // 送出整句
-      commitText(composer_->text());
+      commitText(composer_->text(), learningText(composer_->segments()));
       break;
     case 3:  // 無動作
       break;
@@ -188,21 +188,23 @@ bool Controller::composingReturn() {
   }
   if (romanized()) {  // as shown: the words picked, the other syllables' letters, run together
     Composition shown;
-    spell(shown);
+    std::string learning;
+    spell(shown, &learning);
     std::string text;
     std::copy_if(shown.text.begin(), shown.text.end(), std::back_inserter(text), [](char c) { return c != ' '; });
-    commitText(text);
+    commitText(text, std::move(learning));
     return true;
   }
   // The text as shown, a syllable still open without a tone as its Zhuyin: taken before showSymbols(), whose
   // walk without that syllable may change the words before it.
-  std::string shown = shownText();
+  std::string learning;
+  std::string shown = shownText(&learning);
   composer_->showSymbols();
   if (!composer_->hasPendingReading()) {  // nothing was open, or the keys made an acronym, which goes instead
     settleRefine();
-    shown = shownText();
+    shown = shownText(&learning);
   }
-  commitText(shown);
+  commitText(shown, std::move(learning));
   return true;
 }
 
@@ -313,11 +315,12 @@ bool Controller::typePunctuation(char& key, bool control, bool empty) {
     control = chinese;
   }
   if (japaneseComposer()) key = japaneseComposer()->mapPunctuationKey(key);
-  // 半形標點: the mark goes into the composition half-width, where it has such a form.
+  // 標點寬度: the mark goes into the composition half-width, where it has such a form.
   std::string halfWidth;
   if (chinese && env_.settings->flag(Setting::kHalfWidthPunctuation)) {
     std::string reading = composer_->punctuationReading(key, control);
     if (!reading.empty()) halfWidth = HalfWidthPunctuation(env_.lm->getUnigrams(reading).front().value());
+    if (!TypesHalfWidth(*env_.settings, halfWidth)) halfWidth.clear();
   }
   if (!typesItself &&
       (halfWidth.empty() ? composer_->insertPunctuation(key, control) : composer_->insertLiteral(halfWidth))) {
@@ -386,6 +389,12 @@ bool Controller::typeItself(const KeyEvent& event, char key, bool empty) {
   if (!empty) {
     if (zhuyinComposer()) zhuyinComposer()->finishNumber(std::string(1, key));
     composer_->endOpenSyllable();  // a syllable typed last without a tone goes with it, as before punctuation
+    if (env_.fullWidth) {
+      if (key >= '0' && key <= '9') thisKey_ = NumberKey::kDigit;
+      commit(FullWidth(key));
+      if (!isComposing()) recentText_.clear();
+      return true;
+    }
     commit();
     if (startsNumber(event, key)) return handleComposing(event);
   }

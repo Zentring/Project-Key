@@ -358,6 +358,16 @@ int main(int argc, char** argv) {
       assert(count(*env, "^你好") == 2 && count(*env, "^維基") == 1 && count(*env, "^盲測") == 1);
       assert(!env->personalDirty && !env->userChoicesDirty && !env->pinyinUserChoicesDirty);
     }
+    // 日 keeps one word for a place: the one picked later, the one in memory on the same day.
+    const int64_t today = UserChoices::Today();
+    for (auto [inFile, inMemory, kept] : {std::tuple{today, today - 1, "端"}, {today - 1, today, "箸"}, {today, today, "箸"}}) {
+      UserChoices file, memory;
+      for (int i = 0; i < 5; i++) file.observeKana("", "は-し", "端", inFile);
+      memory.observeKana("", "は-し", "箸", inMemory);
+      memory.observeKana("その", "は-し", "箸", inMemory);
+      file.merge(memory.entries());
+      assert(file.size() == 2 && file.kanaChoice("", "は-し") == kept && file.kanaChoice("その", "は-し") == "箸");
+    }
   }
 #ifdef __linux__
   // Force the buffered write to fail on close without filling a real disk.
@@ -914,6 +924,38 @@ int main(int argc, char** argv) {
     input.handleKey(back);
     input.reset();
     assert(Contains(TypingStats(file.string()).report(), "Backspace  1"));
+    {
+      fs::remove(file);
+      prefs.set(Setting::kSwitchLife, 0);
+      Environment cleared;  // its own: ClearChoices empties the learning the copies of env share
+      cleared.lm = env.lm;
+      cleared.settings = &prefs;
+      cleared.userPhrasesPath = local.userPhrasesPath;
+      Controller typing(cleared, app);
+      typing.handleKey(back);
+      typing.handleKey(back);
+      // Clearing only the choices keeps unsaved counts even before the first save.
+      assert(cleared.typingStats && !fs::exists(file));
+      ClearChoices(cleared, /*clearStats=*/false);
+      typing.handleKey(back);
+      typing.deactivate();
+      assert(Contains(TypingStats(file.string()).report(), "Backspace  3"));
+      // 一併刪除資料 before the first save (#200): there is no file to miss, yet the counts go too.
+      fs::remove(file);
+      cleared.typingStats.reset();
+      typing.handleKey(back);
+      typing.handleKey(back);
+      assert(cleared.typingStats && !fs::exists(file));
+      ClearChoices(cleared, /*clearStats=*/true);
+      typing.handleKey(back);
+      typing.deactivate();
+      assert(Contains(TypingStats(file.string()).report(), "Backspace  1"));
+      // If the file still exists, the counts not yet in it stay.
+      typing.handleKey(back);
+      ClearChoices(cleared, /*clearStats=*/true);
+      typing.deactivate();
+      assert(Contains(TypingStats(file.string()).report(), "Backspace  2"));
+    }
     TypingStats counts((dir / "daily").string());
     for (int i = 1; i <= 8; ++i) {
       assert(counts.press(30, 0, 20260100 + i).empty());
@@ -1658,7 +1700,65 @@ int main(int argc, char** argv) {
     assert(client.committed.find(word + ",.、,.=()「") != std::string::npos && client.marked.empty());
     settings.set(Setting::kControlPunctuation, 1);
   }
+  // 自訂: 標點 full-width and 符號 half-width until chosen otherwise, both parentheses together, for Ctrl's
+  // punctuation and Shift's; 、 and 「 have no half-width form.
+  settings.set(Setting::kHalfWidthPunctuation, 2);
+  {
+    auto marks = [&] {
+      Type(controller, "rup ");
+      assert(controller.handleKey(control(",")) && controller.handleKey(control(".")) && controller.handleKey(control("'")));
+      settings.set(Setting::kControlPunctuation, 0);
+      assert(controller.handleKey(Shifted("<")) && controller.handleKey(Shifted("(")) && controller.handleKey(Shifted(")")) &&
+             controller.handleKey(Shifted("#")) && controller.handleKey(Press("=")) && controller.handleKey(Press("[")));
+      settings.set(Setting::kControlPunctuation, 1);
+      std::string typed = client.marked;
+      assert(controller.handleKey(Special(ProjectKey::Key::kReturn)) && client.marked.empty());
+      return typed;
+    };
+    assert(HasSuffix(marks(), "，。、，（）#=「"));
+    settings.set(Setting::kHalfWidthMarks, 1 << 0 | 1 << 6);  // ， and （）
+    assert(HasSuffix(marks(), ",。、,()＃＝「"));
+    settings.set(Setting::kHalfWidthMarks, 0);
+    assert(HasSuffix(marks(), "，。、，（）＃＝「"));
+    // Keyboards differ in which marks need Shift (JIS has : and @ without, ISO # and German +): the width goes by
+    // the mark.
+    settings.set(Setting::kControlPunctuation, 0);
+    for (int half : {0, 0x3ffff}) {
+      settings.set(Setting::kHalfWidthMarks, half);
+      for (const char* key : {"<", ":", "?", "!", "(", ")", "@", "#", "$", "%", "&", "*", "+", "=", "|"}) {
+        auto typed = [&](const ProjectKey::KeyEvent& event) {
+          size_t before = client.committed.size();
+          assert(controller.handleKey(event));
+          if (!client.marked.empty()) controller.handleKey(Special(ProjectKey::Key::kReturn));
+          return client.committed.substr(before);
+        };
+        std::string plain = typed(Press(key));
+        assert(plain == typed(Shifted(key)) && (plain.size() == 1) == (half != 0));
+      }
+    }
+    settings.set(Setting::kControlPunctuation, 1);
+    settings.set(Setting::kHalfWidthMarks, 0);
+    settings.set(Setting::kKeyboardLayout, 5);  // 漢語拼音, whose Shift+- is ＿
+    assert(controller.handleKey(Shifted("_")) && HasSuffix(client.committed + client.marked, "＿"));
+    controller.handleKey(Special(ProjectKey::Key::kReturn));
+    settings.remove(Setting::kHalfWidthMarks);
+    assert(controller.handleKey(Shifted("_")) && HasSuffix(client.committed + client.marked, "_"));
+    controller.handleKey(Special(ProjectKey::Key::kReturn));
+    settings.remove(Setting::kKeyboardLayout);
+  }
   settings.remove(Setting::kHalfWidthPunctuation);
+  // Every mark listed has the half-width form listed, its bit fits, and 符號 are the default's.
+  {
+    int bit = 1, symbols = 0, index = 0;
+    for (const auto& mark : ProjectKey::kWidthMarks) {
+      std::string full = mark[0], half;
+      for (size_t i = 0; i < full.size(); i += 3) half += ProjectKey::HalfWidthPunctuation(full.substr(i, 3));
+      assert(half == mark[1]);
+      if (index++ >= ProjectKey::kPunctuationMarks) symbols |= bit;
+      bit <<= 1;
+    }
+    assert(ProjectKey::Settings::DefaultValue(Setting::kHalfWidthMarks) == symbols);
+  }
 
   // #134 \ 鍵輸入反斜線: off, \ types 、 whatever the layout; on, it types itself, on its own or after a composition,
   // whichever key types punctuation and however wide the marks are.
@@ -2781,6 +2881,169 @@ int main(int argc, char** argv) {
     client.committed.clear();
     assert(typed("kanji") == second);
     ClearChoices(env);
+    {
+      // 日 alone and private, turned on in a field already there: neither the first key nor the first composition is
+      // kept, though the lexicon is read only once the composition begins.
+      Environment fresh = env;
+      fresh.japanese.reset();
+      fresh.japaneseBigram.reset();
+      fresh.japaneseSentences.reset();
+      fresh.typingStats.reset();
+      fresh.japaneseMode = fresh.englishMode = false;
+      fresh.userPhrasesPath = (TestRoot() / "private-japanese" / "phrases.txt").string();
+      MemorySettings prefs;
+      fresh.settings = &prefs;
+      FakeClient app;
+      Controller input(fresh, app);
+      for (Setting on : {Setting::kJapanese, Setting::kJapanesePrivate, Setting::kTypingStats}) prefs.set(on, 1);
+      prefs.set(Setting::kTraditionalChinese, 0);
+      auto key = Press("k");
+      key.physicalKey = 37;
+      assert(input.handleKey(key) && !fresh.typingStats);
+      Type(input, "anji ");
+      std::string first = input.candidates()[0], picked = input.candidates()[1];
+      assert(input.handleKey(Press("2")) && input.handleKey(Special(ProjectKey::Key::kReturn)) && app.committed == picked);
+      prefs.set(Setting::kJapanesePrivate, 0);
+      Type(input, "kanji");
+      assert(app.marked == first);
+      EscapeAll(input, app);
+      // Turned on with the candidates already open, it still keeps nothing of that composition.
+      Type(input, "kanji ");
+      prefs.set(Setting::kJapanesePrivate, 1);
+      assert(input.handleKey(Press("2")) && app.marked == picked && input.handleKey(Special(ProjectKey::Key::kReturn)));
+      prefs.set(Setting::kJapanesePrivate, 0);
+      Type(input, "kanji");
+      assert(app.marked == first);
+      EscapeAll(input, app);
+    }
+    {
+      // So is it after a restart (#201), read back from choices.txt.
+      std::filesystem::path folder = TestRoot() / "ControllerTest-japanese-choices";
+      std::filesystem::create_directories(folder);
+      auto start = [&] {
+        auto started = std::make_unique<Environment>(env);
+        started->userModel = ProjectKey::NewUserModel();
+        started->japaneseUserModel.reset();
+        started->pinyinUserModel.reset();
+        started->pinyinUserChoices.reset();
+        started->userChoices = std::make_shared<ProjectKey::UserChoices>();
+        started->userChoicesPath = (folder / "choices.txt").string();
+        started->userChoicesStamp.reset();
+        started->userChoicesSaved = {};
+        assert(started->userChoices->load(started->userChoicesPath));
+        return started;
+      };
+      auto pickIn = [&](Controller& session, const std::string& keys, const std::string& word) {
+        Type(session, keys + " ");
+        auto at = std::find(session.candidates().begin(), session.candidates().end(), word);
+        assert(at != session.candidates().end());
+        session.choose(static_cast<int>(at - session.candidates().begin()));
+        session.handleKey(Special(ProjectKey::Key::kReturn));
+        session.deactivate();
+        assert(std::exchange(client.committed, "") == word);
+      };
+      auto typedIn = [&](Controller& session, const std::string& keys) {
+        Type(session, keys);
+        session.handleKey(Special(ProjectKey::Key::kReturn));
+        return std::exchange(client.committed, "");
+      };
+      // Private, it is not learned.
+      settings.set(Setting::kJapanesePrivate, 1);
+      {
+        auto session = start();
+        Controller first(*session, client);
+        pickIn(first, "hashi", "端");
+        assert(session->userChoices->empty());
+      }
+      settings.remove(Setting::kJapanesePrivate);
+      {
+        auto session = start();
+        Controller first(*session, client);
+        assert(typedIn(first, "hashi") == "橋");
+        pickIn(first, "hashi", "端");
+      }
+      auto records = LearningRecords::Choices(folder);
+      assert(records.size() == 1 && records[0].word == "端" && records[0].reading == "は-し" && !records[0].pinyin && !records[0].newWord);
+      {
+        auto session = start();
+        Controller again(*session, client);
+        assert(typedIn(again, "hashi") == "端" && typedIn(again, "hashiwowataru") == "端を渡る");
+        assert(typedIn(again, "sonohashi") == "その橋");  // after another word, not picked there
+        Type(again, "hashi ");  // Space opens its list on the word shown, which Return keeps
+        assert(again.handleKey(Special(ProjectKey::Key::kReturn)) && client.marked == "端");
+        assert(typedIn(again, "") == "端");
+        // Neither used nor taught where the app, 日文隱私模式 or 記住選過的字 says so.
+        again.setPersonalEnabled(false);
+        assert(typedIn(again, "hashi") == "橋");
+        again.setPersonalEnabled(true);
+        for (auto [setting, value] : {std::pair{Setting::kJapanesePrivate, 1}, std::pair{Setting::kRememberChoices, 0}}) {
+          settings.set(setting, value);
+          assert(typedIn(again, "hashi") == "橋");
+          settings.remove(setting);
+          assert(typedIn(again, "hashi") == "端");
+        }
+        pickIn(again, "hashi", "橋");  // the dictionary's first again
+      }
+      {
+        auto session = start();
+        Controller again(*session, client);
+        assert(session->userChoices->size() == 1 && typedIn(again, "hashi") == "橋");
+        // Alt+Backspace forgets a pick, here and in the file.
+        pickIn(again, "hashi", "箸");
+        Type(again, "hashi ");
+        assert(client.marked == "箸");
+        KeyEvent forget = Special(ProjectKey::Key::kBackspace);
+        forget.alt = true;
+        assert(again.handleKey(forget) && client.marked == "橋" && LearningRecords::Choices(folder).empty());
+        EscapeAll(again, client);
+        // The settings window's deletion is read by the next composition.
+        pickIn(again, "hashi", "箸");
+        assert(LearningRecords::ForgetChoices(folder, LearningRecords::Choices(folder)));
+        assert(typedIn(again, "hashi") == "橋");
+        // So is one made in the middle of a composition, whose own pick finds the file changed.
+        pickIn(again, "hashi", "箸");
+        Type(again, "kami");
+        assert(LearningRecords::ForgetChoices(folder, LearningRecords::Choices(folder)));
+        pickIn(again, "", "紙");
+        assert(typedIn(again, "hashi") == "橋");
+        // Forgetting in 日 leaves Zhuyin's own short-term picks.
+        const std::string you = LatticeDecoder::UserKey("", "", "ㄋㄧˇ");
+        session->userModel->observe(you, "妳", LatticeDecoder::Now());
+        pickIn(again, "hashi", "箸");
+        Type(again, "hashi ");
+        assert(again.handleKey(forget) && client.marked == "橋");
+        EscapeAll(again, client);
+        assert(session->userModel->suggest(you, LatticeDecoder::Now()).candidate == "妳");
+      }
+      // After another word it comes back whatever becomes of that word: the pick can change it, and 傳統變換
+      // still shows it in kana.
+      for (int traditional : {0, 1}) {
+        settings.set(Setting::kJapaneseTraditional, traditional);
+        for (auto [keys, word] : {std::pair{"kirukami", "紙"}, {"atsuihashi", "箸"}, {"takaihashi", "箸"}}) {
+          std::filesystem::remove(folder / "choices.txt");
+          {
+            auto session = start();
+            Controller first(*session, client);
+            Type(first, keys);
+            assert(first.handleKey(Special(ProjectKey::Key::kDown)));
+            auto listed = [&] { return std::find(first.candidates().begin(), first.candidates().end(), word); };
+            for (int i = 0; i < 3 && listed() == first.candidates().end(); i++) first.handleKey(Special(ProjectKey::Key::kTab));
+            auto at = listed();
+            assert(at != first.candidates().end());
+            first.choose(static_cast<int>(at - first.candidates().begin()));
+            first.handleKey(Special(ProjectKey::Key::kReturn));
+            first.deactivate();
+            assert(HasSuffix(std::exchange(client.committed, ""), word));
+          }
+          auto session = start();
+          Controller again(*session, client);
+          Type(again, std::string(keys) + (traditional ? " " : ""));
+          assert(HasSuffix(client.marked, word));
+          EscapeAll(again, client);
+        }
+      }
+      settings.remove(Setting::kJapaneseTraditional);
+    }
     // F6 to F10 turn the whole composition into hiragana, katakana, half-width katakana, or the letters
     // typed, full- and half-width; Return sends that, Escape goes back to the words.
     auto converted = [&](const std::string& keys, ProjectKey::Key key) {
@@ -3575,6 +3838,36 @@ int main(int argc, char** argv) {
     assert(controller.handleKey(lookup));
     Type(controller, "dw");
     assert(controller.handleKey(Special(ProjectKey::Key::kEscape)) && client.marked.empty());
+    // #182: pressed again with nothing looked up, the shortcut types ： with Ctrl's punctuation, and is the app's without.
+    int punctuation = settings.get(Setting::kControlPunctuation);
+    for (const char* mark : {":", ";"}) {  // the character with Shift applied, or not
+      lookup.characters = mark;
+      settings.set(Setting::kControlPunctuation, 0);
+      auto before = client.committed.size();
+      assert(controller.handleKey(lookup) && controller.isComposing());
+      assert(!controller.handleKey(lookup) && !controller.isComposing() && client.marked.empty());
+      assert(client.committed.size() == before);
+    }
+    lookup.characters = ":";
+    settings.set(Setting::kControlPunctuation, 1);
+    for (int i = 0; i < 2; i++) {  // and the lookup opens again after it
+      auto before = client.committed.size();
+      assert(controller.handleKey(lookup) && Contains(client.marked, "詞庫"));
+      assert(controller.handleKey(lookup) && !Contains(client.marked, "詞庫"));
+      if (controller.isComposing()) assert(controller.handleKey(Special(ProjectKey::Key::kReturn)));
+      assert(client.committed.substr(before) == "：" && client.marked.empty());
+    }
+    assert(controller.handleKey(lookup));
+    Type(controller, "dw");
+    auto typed = client.committed.size();
+    assert(!controller.handleKey(lookup) && !controller.isComposing() && client.committed.size() == typed);
+    std::filesystem::remove(env.userPhrasesPath);  // with no phrases, the first press types it
+    typed = client.committed.size();
+    assert(controller.handleKey(lookup) && !controller.isComposing() && client.committed.substr(typed) == "：");
+    settings.set(Setting::kControlPunctuation, 0);
+    typed = client.committed.size();
+    assert(!controller.handleKey(lookup) && !controller.isComposing() && client.committed.size() == typed);
+    settings.set(Setting::kControlPunctuation, punctuation);
     std::ofstream(env.userPhrasesPath) << "東京 dong1-jing1 @key=city\n京都 jing1-du1 @key=city\n";
     assert(controller.handleKey(lookup));
     Type(controller, "city");
@@ -4806,6 +5099,13 @@ int main(int argc, char** argv) {
             KeyEvent dead = Press("'");
             dead.dead = true;
             assert(!terminal.handleKey(dead));
+            blind.committed.clear();
+            typeAs("ji3", false);
+            assert(terminal.handleKey(Special(ProjectKey::Key::kReturn)) && blind.committed == "我");
+            // #189: nor does it follow the user into another field, which Windows tells with showMode() alone.
+            terminal.reset();
+            typeAs("1", true);
+            terminal.showMode();
             blind.committed.clear();
             typeAs("ji3", false);
             assert(terminal.handleKey(Special(ProjectKey::Key::kReturn)) && blind.committed == "我");
@@ -6202,6 +6502,16 @@ int main(int argc, char** argv) {
     assert(ProjectKey::MixedWords::ResolveEnglish("vpn", 0, mw.get(), isEng) == "VPN");
     assert(ProjectKey::MixedWords::ResolveEnglish("canva", 0, mw.get(), isEng) == "Canva");
     assert(ProjectKey::MixedWords::ResolveEnglish("icloud", 0, mw.get(), isEng) == "iCloud");
+    // Expanded Apple/brand, tech/AI, acronym, and modern everyday vocabulary.
+    assert(ProjectKey::MixedWords::ResolveEnglish("mac", 0, mw.get(), isEng) == "Mac");
+    assert(ProjectKey::MixedWords::ResolveEnglish("airdrop", 0, mw.get(), isEng) == "AirDrop");
+    assert(ProjectKey::MixedWords::ResolveEnglish("aws", 0, mw.get(), isEng) == "AWS");
+    assert(ProjectKey::MixedWords::ResolveEnglish("k8s", 0, mw.get(), isEng) == "K8s");
+    assert(ProjectKey::MixedWords::ResolveEnglish("notebooklm", 0, mw.get(), isEng) == "NotebookLM");
+    assert(ProjectKey::MixedWords::ResolveEnglish("ps5", 0, mw.get(), isEng) == "PS5");
+    assert(ProjectKey::MixedWords::ResolveEnglish("monorepo", 0, mw.get(), isEng) == "monorepo");
+    assert(ProjectKey::MixedWords::ResolveEnglish("worktree", 0, mw.get(), isEng) == "worktree");
+    assert(ProjectKey::MixedWords::ResolveEnglish("matcha", 0, mw.get(), isEng) == "matcha");
     // Common CLI tools from tools/english-words/extra/cli.txt and core/data/mixed-words/tech.txt.
     assert(ProjectKey::MixedWords::ResolveEnglish("gh", 0, mw.get(), isEng) == "gh");
     assert(ProjectKey::MixedWords::ResolveEnglish("bun", 0, mw.get(), isEng) == "Bun");
@@ -6238,6 +6548,11 @@ int main(int argc, char** argv) {
     };
     int previousAbbreviated = settings.get(Setting::kAbbreviated);
     settings.set(Setting::kAbbreviated, 0);
+    assert(typeAndReturn("mac") == "Mac");
+    assert(typeAndReturn("ji3m/4mac") == "我用Mac");
+    assert(typeAndReturn("airdrop") == "AirDrop");
+    assert(typeAndReturn("aws") == "AWS");
+    assert(typeAndReturn("monorepo") == "monorepo");
     // A numeric prefix must survive the next syllable even when its initial is a digit.
     assert(typeAndReturn("5k4ke7532l4122u03104") == "這個只到12點半");
     assert(typeAndReturn("5k4ke7532l4122u03014") == "這個只到12點半");
@@ -7195,6 +7510,411 @@ int main(int argc, char** argv) {
     favoring.reset();
     std::filesystem::remove(sentencePath);
     std::filesystem::remove(phrasesPath);
+  }
+
+  // Issue #211: SpaceAction == 1 (輸入空白) and full-width typeItself commit in a single insertText
+  // call so Wayland text-input-v3 clients cannot overwrite the text with a trailing space.
+  {
+    struct RecordingClient : FakeClient {
+      std::vector<std::string> inserts;
+      void insertText(const std::string& text) override {
+        inserts.push_back(text);
+        FakeClient::insertText(text);
+      }
+    };
+    MemorySettings prefs;
+    prefs.set(Setting::kSpaceAction, 1);
+    prefs.set(Setting::kRememberChoices, 1);
+    prefs.set(Setting::kEnglishMode, 1);
+    prefs.set(Setting::kFullWidthToggle, 1);
+    prefs.set(Setting::kCjkSpacing, 1);
+    Environment local;
+    local.settings = &prefs;
+    local.lm = env.lm;
+    local.userModel = ProjectKey::NewUserModel();
+    local.personal = std::make_shared<PersonalModel>();
+    local.columnsSpannedBy = Span;
+    RecordingClient host;
+    Controller input(local, host);
+
+    // Half-width space commits atomically; PersonalModel learns without the trailing space.
+    Type(input, "ji3");
+    assert(input.handleKey(Special(ProjectKey::Key::kSpace)));
+    assert((host.inserts == std::vector<std::string>{"我 "}) && host.marked.empty());
+    PersonalModel expected;
+    expected.learn("我");
+    assert(local.personal->counts() == expected.counts());
+
+    // rememberCommitted kept the trailing space, so switching to English inserts no extra space.
+    input.toggleMode();
+    assert(!input.handleKey(Press("a")));
+    assert((host.inserts == std::vector<std::string>{"我 "}));
+    input.toggleMode();
+
+    // Full-width space commits atomically.
+    host.inserts.clear();
+    host.committed.clear();
+    local.fullWidth = true;
+    Type(input, "ji3");
+    assert(input.handleKey(Special(ProjectKey::Key::kSpace)));
+    assert((host.inserts == std::vector<std::string>{"我\xe3\x80\x80"}) && host.marked.empty());
+
+    // Full-width typeItself commits atomically.
+    host.inserts.clear();
+    host.committed.clear();
+    Type(input, "ji3");
+    assert(input.handleKey(Shifted("A")));
+    assert((host.inserts == std::vector<std::string>{"我Ａ"}) && host.marked.empty());
+    local.fullWidth = false;
+
+    // Synchronous host re-entry during SpaceAction == 1 insertText inserts once and keeps new composition intact.
+    enum class Reentry { Reset, Deactivate, TypeAgain };
+    for (auto action : {Reentry::Reset, Reentry::Deactivate, Reentry::TypeAgain}) {
+      struct ReentrantClient : RecordingClient {
+        Controller* input = nullptr;
+        Reentry action = Reentry::Reset;
+        void insertText(const std::string& text) override {
+          RecordingClient::insertText(text);
+          if (inserts.size() != 1) return;
+          if (action == Reentry::TypeAgain) Type(*input, "ji3");
+          else if (action == Reentry::Deactivate) input->deactivate();
+          else input->reset();
+        }
+      } reHost;
+      Environment reEnv;
+      reEnv.settings = &prefs;
+      reEnv.lm = env.lm;
+      reEnv.userModel = ProjectKey::NewUserModel();
+      reEnv.personal = std::make_shared<PersonalModel>();
+      reEnv.columnsSpannedBy = Span;
+      Controller reInput(reEnv, reHost);
+      reHost.input = &reInput;
+      reHost.action = action;
+      Type(reInput, "ji3");
+      assert(reInput.handleKey(Special(ProjectKey::Key::kSpace)));
+      assert(reHost.inserts.size() == 1 && reHost.inserts[0] == "我 ");
+      assert(reInput.isComposing() == (action == Reentry::TypeAgain));
+      if (action == Reentry::TypeAgain) assert(reHost.marked == "我");
+      else assert(reHost.marked.empty());
+    }
+  }
+
+  // Date/time macro picks are excluded from PersonalModel learning across direct commit,
+  // CommitReview, readingIndex_ pick, Pinyin Space/Return, overflow, and undo/re-choose.
+  {
+    std::tm fixed{};
+    fixed.tm_year = 2026 - 1900;
+    fixed.tm_mon = 11;
+    fixed.tm_mday = 24;
+    fixed.tm_hour = 14;
+    fixed.tm_min = 5;
+    env.lm->setMacroConverter([&fixed](const std::string& value) { return ProjectKey::ConvertMacro(value, fixed); });
+
+    auto pickCandidate = [](Controller& ctrl, const std::string& target) {
+      assert(ctrl.handleKey(Special(ProjectKey::Key::kDown)));
+      const auto& cands = ctrl.candidates();
+      auto it = std::find(cands.begin(), cands.end(), target);
+      assert(it != cands.end());
+      ctrl.choose(static_cast<int>(it - cands.begin()));
+    };
+    auto moveCaretToWord = [&](Controller& ctrl, FakeClient& host, const std::string& needle) {
+      const size_t pos = host.marked.find(needle);
+      assert(pos != std::string::npos);
+      ctrl.handleKey(Special(ProjectKey::Key::kHome));
+      const size_t steps = CharModel::CodePoints(host.marked.substr(0, pos)).size();
+      for (size_t i = 0; i < steps; ++i) ctrl.handleKey(Special(ProjectKey::Key::kRight));
+    };
+
+    // 1. Zhuyin direct Return commit: 我們 + macro 星期五 + 見 (no 星期五, no 們見 bridge).
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kNextDoubtful, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.userChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "ji3ap7au/6wu0 ru04");
+      moveCaretToWord(ctrl, host, "明天");
+      pickCandidate(ctrl, "星期五");
+      ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+      pickCandidate(ctrl, "見");
+      assert(host.marked == "我們星期五見");
+      ctrl.handleKey(Special(ProjectKey::Key::kReturn));
+      assert(host.committed == "我們星期五見");
+      PersonalModel expected;
+      expected.learn("我們 見");
+      assert(!expected.empty() && local.personal->counts() == expected.counts());
+    }
+
+    // 2. Zhuyin lone macro commit leaves PersonalModel empty.
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.userChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "au/6wu0 ");
+      pickCandidate(ctrl, "星期五");
+      assert(host.marked == "星期五");
+      ctrl.handleKey(Special(ProjectKey::Key::kReturn));
+      assert(host.committed == "星期五" && local.personal->empty());
+    }
+
+    // 3. Zhuyin CommitReview paths.
+    {
+      auto openReview = Special(ProjectKey::Key::kBackspace);
+      openReview.shift = true;
+      auto makeLocal = [&]() {
+        MemorySettings prefs;
+        prefs.set(Setting::kRememberChoices, 1);
+        prefs.set(Setting::kNextDoubtful, 0);
+        return prefs;
+      };
+      // 3a. Cancelled review on 我們星期五見 -> learns "我們 見".
+      {
+        auto prefs = makeLocal();
+        Environment local = env;
+        local.settings = &prefs;
+        local.personal = std::make_shared<PersonalModel>();
+        local.userModel = ProjectKey::NewUserModel();
+        local.userChoices = std::make_shared<UserChoices>();
+        FakeClient host;
+        Controller ctrl(local, host);
+        Type(ctrl, "ji3ap7au/6wu0 ru04");
+        moveCaretToWord(ctrl, host, "明天");
+        pickCandidate(ctrl, "星期五");
+        ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+        pickCandidate(ctrl, "見");
+        assert(ctrl.handleReviewableCommit(Special(ProjectKey::Key::kReturn)));
+        assert(host.committed == "我們星期五見");
+        ctrl.finishReview(false);
+        PersonalModel expected;
+        expected.learn("我們 見");
+        assert(local.personal->counts() == expected.counts());
+      }
+      // 3b. Review non-macro word 見 -> excludes macro 星期五.
+      {
+        auto prefs = makeLocal();
+        Environment local = env;
+        local.settings = &prefs;
+        local.personal = std::make_shared<PersonalModel>();
+        local.userModel = ProjectKey::NewUserModel();
+        local.userChoices = std::make_shared<UserChoices>();
+        FakeClient host;
+        Controller ctrl(local, host);
+        Type(ctrl, "ji3ap7au/6wu0 ru04");
+        moveCaretToWord(ctrl, host, "明天");
+        pickCandidate(ctrl, "星期五");
+        ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+        pickCandidate(ctrl, "見");
+        assert(ctrl.handleReviewableCommit(Special(ProjectKey::Key::kReturn)));
+        std::string replacement;
+        assert(ctrl.reviewKey(openReview, replacement));
+        assert(ctrl.reviewKey(Special(ProjectKey::Key::kReturn), replacement));
+        assert(replacement.find("星期五") != std::string::npos);
+        ctrl.finishReview(true);
+        const std::string chosenLast = replacement.substr(std::string("我們星期五").size());
+        PersonalModel expected;
+        expected.learn("我們 " + chosenLast);
+        assert(local.personal->counts() == expected.counts());
+      }
+      // 3c. Review macro 星期五 -> 明天 learns "我們明天見".
+      {
+        auto prefs = makeLocal();
+        Environment local = env;
+        local.settings = &prefs;
+        local.personal = std::make_shared<PersonalModel>();
+        local.userModel = ProjectKey::NewUserModel();
+        local.userChoices = std::make_shared<UserChoices>();
+        FakeClient host;
+        Controller ctrl(local, host);
+        Type(ctrl, "ji3ap7au/6wu0 ru04");
+        moveCaretToWord(ctrl, host, "明天");
+        pickCandidate(ctrl, "星期五");
+        ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+        pickCandidate(ctrl, "見");
+        assert(ctrl.handleReviewableCommit(Special(ProjectKey::Key::kReturn)));
+        std::string replacement;
+        assert(ctrl.reviewKey(openReview, replacement));
+        auto left = Special(ProjectKey::Key::kLeft);
+        left.control = true;
+        assert(ctrl.reviewKey(left, replacement));
+        for (int tries = 0; tries < 60 && host.panel.segments.at(1) != "明天"; ++tries) {
+          assert(ctrl.reviewKey(Special(ProjectKey::Key::kDown), replacement));
+        }
+        assert(host.panel.segments.at(1) == "明天");
+        assert(ctrl.reviewKey(Special(ProjectKey::Key::kReturn), replacement));
+        assert(replacement == "我們明天見");
+        ctrl.finishReview(true);
+        PersonalModel expected;
+        expected.learn("我們明天見");
+        assert(local.personal->counts() == expected.counts());
+      }
+      // 3d. Review non-macro 明天 -> macro 星期五 learns "我們 見".
+      {
+        auto prefs = makeLocal();
+        Environment local = env;
+        local.settings = &prefs;
+        local.personal = std::make_shared<PersonalModel>();
+        local.userModel = ProjectKey::NewUserModel();
+        local.userChoices = std::make_shared<UserChoices>();
+        FakeClient host;
+        Controller ctrl(local, host);
+        Type(ctrl, "ji3ap7au/6wu0 ru04");
+        ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+        pickCandidate(ctrl, "見");
+        assert(ctrl.handleReviewableCommit(Special(ProjectKey::Key::kReturn)));
+        assert(host.committed == "我們明天見");
+        std::string replacement;
+        assert(ctrl.reviewKey(openReview, replacement));
+        auto left = Special(ProjectKey::Key::kLeft);
+        left.control = true;
+        assert(ctrl.reviewKey(left, replacement));
+        for (int tries = 0; tries < 60 && host.panel.segments.at(1) != "星期五"; ++tries) {
+          assert(ctrl.reviewKey(Special(ProjectKey::Key::kDown), replacement));
+        }
+        assert(host.panel.segments.at(1) == "星期五");
+        assert(ctrl.reviewKey(Special(ProjectKey::Key::kReturn), replacement));
+        assert(replacement == "我們星期五見");
+        ctrl.finishReview(true);
+        PersonalModel expected;
+        expected.learn("我們 見");
+        assert(local.personal->counts() == expected.counts());
+      }
+    }
+
+    // 4. Zhuyin readingIndex_ pick (CandidateGrid.cpp): 星期五 + ㄏㄠˇ leaves PersonalModel empty.
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kNextDoubtful, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.userChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "au/6wu0 cl3");
+      moveCaretToWord(ctrl, host, "明天");
+      pickCandidate(ctrl, "星期五");
+      ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+      pickCandidate(ctrl, "ㄏㄠˇ");
+      assert(host.committed == "星期五ㄏㄠˇ" && local.personal->empty());
+    }
+
+    // 5. Pinyin Space commit (commitSentence): wo + 星期五 + qu -> learns "我 去".
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kKeyboardLayout, 5);
+      prefs.set(Setting::kDigitPicks, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.pinyinUserChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "womingtianqu");
+      ctrl.handleKey(Special(ProjectKey::Key::kHome));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
+      pickCandidate(ctrl, "星期五");
+      assert(host.sentence == "我星期五去");
+      assert(ctrl.handleKey(Special(ProjectKey::Key::kSpace)));
+      assert(host.committed == "我星期五去");
+      PersonalModel expected;
+      expected.learn("我 去");
+      assert(local.personal->counts() == expected.counts());
+    }
+
+    // 6. Pinyin Return commit (kReturnAction = 0): unchosen wo + 星期五 -> "wo星期五", empty PersonalModel.
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kKeyboardLayout, 5);
+      prefs.set(Setting::kReturnAction, 0);
+      prefs.set(Setting::kDigitPicks, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.pinyinUserChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "womingtian");
+      ctrl.handleKey(Special(ProjectKey::Key::kHome));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
+      pickCandidate(ctrl, "星期五");
+      ctrl.handleKey(Special(ProjectKey::Key::kReturn));
+      assert(host.committed == "wo星期五" && local.personal->empty());
+    }
+
+    // 7. Pinyin commitOverflow (kCompositionLimit = 3): 星期五 pushed into pendingLearn_ is excluded.
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kKeyboardLayout, 5);
+      prefs.set(Setting::kCompositionLimit, 3);
+      prefs.set(Setting::kDigitPicks, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.pinyinUserChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "womingtian");
+      ctrl.handleKey(Special(ProjectKey::Key::kHome));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
+      pickCandidate(ctrl, "星期五");
+      ctrl.handleKey(Special(ProjectKey::Key::kEnd));
+      Type(ctrl, "quwan");
+      assert(host.committed == "我星期五");
+      assert(ctrl.handleKey(Special(ProjectKey::Key::kSpace)));
+      assert(host.committed == "我星期五去玩");
+      for (const auto& entry : local.personal->counts()) {
+        assert(entry.first.find("星") == std::string::npos);
+        assert(entry.first.find("期") == std::string::npos);
+        assert(entry.first.find("五") == std::string::npos);
+      }
+      PersonalModel expected;
+      expected.learn("我 去玩");
+      assert(local.personal->counts() == expected.counts());
+    }
+
+    // 8. Pinyin undo / re-choose: pick 星期五, re-choose 明天, commit -> learns "明天".
+    {
+      MemorySettings prefs;
+      prefs.set(Setting::kRememberChoices, 1);
+      prefs.set(Setting::kKeyboardLayout, 5);
+      prefs.set(Setting::kDigitPicks, 0);
+      Environment local = env;
+      local.settings = &prefs;
+      local.personal = std::make_shared<PersonalModel>();
+      local.userModel = ProjectKey::NewUserModel();
+      local.pinyinUserChoices = std::make_shared<UserChoices>();
+      FakeClient host;
+      Controller ctrl(local, host);
+      Type(ctrl, "mingtian");
+      pickCandidate(ctrl, "星期五");
+      pickCandidate(ctrl, "明天");
+      assert(ctrl.handleKey(Special(ProjectKey::Key::kSpace)));
+      assert(host.committed == "明天");
+      PersonalModel expected;
+      expected.learn("明天");
+      assert(local.personal->counts() == expected.counts());
+    }
+
+    env.lm->setMacroConverter(nullptr);
   }
 
   std::printf("ControllerTest passed\n");

@@ -15,6 +15,7 @@ struct ReviewTarget {
   size_t rawStart, sentStart;
   size_t length;  // Same byte count in both texts: no inserted spaces inside the span.
   std::string reading;
+  size_t segmentIndex = 0;
 };
 
 // Collect each unambiguous segment that can be replaced as a single span in
@@ -23,7 +24,8 @@ inline std::vector<ReviewTarget> FindReviewTargets(std::string_view original, st
                                                     const std::vector<Segment>& segments) {
   std::vector<ReviewTarget> targets;
   size_t raw = 0, cursor = 0;
-  for (const auto& segment : segments) {
+  for (size_t idx = 0; idx < segments.size(); ++idx) {
+    const auto& segment = segments[idx];
     const auto& text = segment.text;
     if (original.substr(raw, text.size()) != text) return {};
     size_t start = cursor;
@@ -38,7 +40,7 @@ inline std::vector<ReviewTarget> FindReviewTargets(std::string_view original, st
     if (!text.empty() && static_cast<unsigned char>(text.front()) >= 0x80 && cursor - start == text.size() &&
         !reading.empty() && reading.front() != '_' && reading.find(LatticeDecoder::kAnyTone) == std::string::npos &&
         reading.find(Reading::kOr) == std::string::npos) {
-      targets.push_back({raw, start, text.size(), reading});
+      targets.push_back({raw, start, text.size(), reading, idx});
     }
     raw += text.size();
   }

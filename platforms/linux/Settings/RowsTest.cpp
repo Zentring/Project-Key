@@ -149,6 +149,34 @@ int main() {
   sample.flush(true);
   assert(TypingReport().view.totals[0] == "1");
   assert(TypingReport(true).message.starts_with("尚無統計") && !std::filesystem::exists(UserData() / "typing-stats.txt"));
+  // 一併刪除資料 leaves nothing learned, and keeps the downloads.
+  std::filesystem::create_directories(UserData() / "models");
+  for (auto name : ProjectKey::LearningFile::kLearningFiles) std::ofstream(UserData() / name) << "test";
+  assert(RemoveUserData());
+  for (const auto& entry : std::filesystem::directory_iterator(UserData())) assert(entry.path().extension() != ".txt");
+  assert(std::filesystem::exists(UserData() / "models"));
+  {
+    const auto tokenPath = UserData() / kClearAllTokenFile;
+    std::string token = WriteClearAllToken();
+    assert(IsLowerHexToken(token) && std::filesystem::exists(tokenPath));
+    assert(!ConsumeClearAllToken("") && !ConsumeClearAllToken(std::string(kClearAllTokenHexLen, '0')));
+    assert(std::filesystem::exists(tokenPath));
+    assert(ConsumeClearAllToken(token));
+    assert(!std::filesystem::exists(tokenPath));
+    assert(!ConsumeClearAllToken(token));
+    token = WriteClearAllToken();
+    DiscardClearAllToken();
+    assert(!std::filesystem::exists(tokenPath) && !ConsumeClearAllToken(token));
+    const auto target = UserData() / "target";
+    {
+      std::ofstream(target) << std::string(kClearAllTokenHexLen, 'a');
+    }
+    ::chmod(target.c_str(), 0600);
+    std::filesystem::create_symlink(target, tokenPath);
+    assert(!ConsumeClearAllToken(std::string(kClearAllTokenHexLen, 'a')));
+    std::filesystem::remove(tokenPath);
+    std::filesystem::remove(target);
+  }
   std::filesystem::remove_all(temp);
 
   std::map<std::string, std::string> config = {
@@ -225,6 +253,14 @@ int main() {
   assert(SelectionKeysError("qwertasdf").empty() && SelectionKeysError("QWERTasdf").empty());
   assert(SelectionKeysError("asdfqwea") == "a 重複" && SelectionKeysError("Asdfqwera") == "a 重複");
   assert(SelectionKeysError("asdf;ghjk") == "只能用英文字母和數字" && SelectionKeysError("asdf") == "需要 9 個鍵，目前 4 個");
+  // 自訂標點寬度: only with 自訂 chosen.
+  assert(!visible("HalfWidthMarks") && enabled("HalfWidthPunctuation"));
+  config["HalfWidthPunctuation"] = "半形";
+  assert(!visible("HalfWidthMarks"));
+  config["HalfWidthPunctuation"] = "自訂";
+  assert(visible("HalfWidthMarks") && enabled("HalfWidthMarks"));
+  assert((kMarkGroups[0].bits() | kMarkGroups[1].bits()) == (1 << std::size(kWidthMarks)) - 1 &&
+         kMarkGroups[1].bits() == kDefaultHalfWidthMarks);
   config["TypingStats"] = "True";
   assert(enabled("SwitchLife") && std::string(rows.at("SwitchLife")->values[3]) == "50000000");
   assert(pages.at("ShiftToggle") == "快捷鍵" && pages.at("EnglishMode") == "英文");

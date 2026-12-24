@@ -5,6 +5,7 @@
 
 #include "common/FileReads.h"
 #include "common/Utf8.h"
+#include "model/InputMacro.h"
 #include "model/Lexicon.h"
 
 namespace ProjectKey {
@@ -559,6 +560,7 @@ std::vector<LatticeDecoder::Rerank::Proposal> LatticeDecoder::Rerank::proposals(
     if (!mine.node->overridden) {
       const auto& unigrams = mine.node->unigrams();
       for (size_t k = kWordsPerNode; k < unigrams.size() && k < kProposalWordsPerNode; k++) {
+        if (IsMacro(unigrams[k].rawValue())) continue;
         if (walkedWords.insert(unigrams[k].value()).second) propose(-1, unigrams[k].value(), unigrams[k].score());
       }
     }

@@ -8,6 +8,7 @@
 
 #include "controller/ReviewCandidates.h"
 #include "controller/ReviewTarget.h"
+#include "model/InputMacro.h"
 
 namespace ProjectKey {
 
@@ -62,12 +63,25 @@ class CommitReview {
 
   Result finish(bool applied) && {
     auto pending = std::exchange(pending_, std::nullopt);
-    if (!applied || !pending) return {std::exchange(original_, {}), {}, std::nullopt};
-    original_.replace(targets_[index_].rawStart, targets_[index_].length, choices_.selected());
-    return {std::exchange(original_, {}), std::move(previous_), std::move(pending)};
+    auto original = std::exchange(original_, {});
+    auto segments = std::exchange(segments_, {});
+    if (!applied || !pending) return {learningText(original, segments), {}, std::nullopt};
+    original.replace(targets_[index_].rawStart, targets_[index_].length, choices_.selected());
+    if (targets_[index_].segmentIndex < segments.size()) {
+      segments[targets_[index_].segmentIndex].text = choices_.selected();
+      segments[targets_[index_].segmentIndex].macro = choices_.selectedMacro();
+    }
+    return {learningText(original, segments), std::move(previous_), std::move(pending)};
   }
 
  private:
+  static std::string learningText(const std::string& fallback, const std::vector<Segment>& segments) {
+    if (segments.empty()) return fallback;
+    std::string text;
+    for (const Segment& segment : segments) text += segment.macro ? " " : segment.text;
+    return text;
+  }
+
   // Only replace the visible choices once a different word has alternatives.
   template <typename Lookup>
   Action moveTarget(bool forward, Lookup& lookup) {
@@ -79,7 +93,9 @@ class CommitReview {
       const auto word = original_.substr(target.rawStart, target.length);
       ReviewCandidates next;
       for (const auto& unigram : lookup(target.reading)) {
-        next.add(unigram.value(), word);
+        bool macro = false;
+        if constexpr (requires { unigram.rawValue(); }) macro = IsMacro(unigram.rawValue());
+        next.add(unigram.value(), word, macro);
         if (next.full()) break;
       }
       if (next.empty()) continue;

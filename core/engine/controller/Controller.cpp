@@ -95,7 +95,7 @@ Controller::Controller(Environment& environment, Client& client, bool personal)
 Controller::~Controller() { env_.refines->drop(refineGeneration_); }
 
 bool Controller::privateJapanese() const {
-  return JapaneseModeActive(env_) && env_.settings->flag(Setting::kJapanesePrivate);
+  return JapaneseModeChosen(env_) && env_.settings->flag(Setting::kJapanesePrivate);
 }
 
 void Controller::setPersonalEnabled(bool enabled) {
@@ -111,7 +111,6 @@ void Controller::setPersonalEnabled(bool enabled) {
     bool active = personal_ && !privateJapanese() && env_.settings->flag(Setting::kRememberChoices);
     auto choices = romanized() ? env_.pinyinUserChoices : env_.userChoices;
     composer_->setUserChoices(active ? choices : nullptr);
-    if (auto* kana = japaneseComposer()) kana->setLearning(active);
     if (composer_->isEmpty()) {
       composer_.reset();
       makeComposer();
@@ -153,13 +152,15 @@ void Controller::makeComposer() {
   japanese_ = japanese;
   dropMandarin();
   if (japanese_) {  // its lexicon's words by themselves: the other models are Mandarin's, but for the user
-    // model, whose kana readings never meet Zhuyin's.
+    // model and choices, whose kana readings never meet Zhuyin's.
     // On the layout's keys, which trackZhuyin keeps for Tab to make 中 of.
+    if (env_.userModel && !env_.japaneseUserModel) env_.japaneseUserModel = NewUserModel();
     composer_ = std::make_unique<JapaneseComposer>(env_.japanese, env_.lm, env_.japaneseBigram,
-                                                   spec_.rememberChoices && personal_ ? env_.userModel : nullptr,
+                                                   spec_.rememberChoices && personal_ ? env_.japaneseUserModel : nullptr,
                                                    japanese_, KeyboardLayout(spec_.keyboardLayout));
     japaneseComposer()->setTraditional(spec_.japaneseTraditional);
     if (env_.japaneseSentences) composer_->setSentenceModel(env_.japaneseSentences);
+    if (spec_.rememberChoices && personal_) composer_->setUserChoices(env_.userChoices);
     return;
   }
   composer_ = makeMandarin();
@@ -470,8 +471,8 @@ bool Controller::handleKey(const KeyEvent& event) {
       int limit = env_.settings->get(Setting::kSwitchLife);
       auto reminder = counts->press(event.physicalKey, std::max(0, limit), TypingStats::localDay(),
                                     env_.settings->get(Setting::kStatsShape), env_.settings->get(Setting::kStatsLegends));
+      counts->flush(!reminder.empty());  // before the client runs: ClearChoices may free counts
       if (!reminder.empty()) client_.showIndicator(reminder);
-      counts->flush(!reminder.empty());
     }
   }
   // A key ends a run of Shift taps, and the mode it is typed in is the one the next tap leaves.
@@ -693,13 +694,19 @@ bool Controller::normalizeKey(KeyEvent& event) {
 
 bool Controller::handleKeyEvent(const KeyEvent& original) {
   if (!env_.lm) return false;  // no dictionary loaded, even the bundled one: the keys go to the app
-  if (lookup_ || (original.control && original.shift && !original.alt && !original.win &&
-                  (original.characters == ";" || original.characters == ":") && personal_ &&
-                  CurrentMode(env_) == InputMode::kChinese && composer_->isEmpty() &&
-                  !choosing_ && !env_.userPhrasesPath.empty())) {
+  const bool lookupShortcut = original.control && original.shift && !original.alt && !original.win &&
+                              (original.characters == ";" || original.characters == ":");
+  const bool lookupOpen = lookup_.has_value();
+  // Pressed again before anything is looked up, or with no phrases to look up, the shortcut is the key it is
+  // without the lookup: ： with Ctrl's punctuation.
+  if (lookupOpen && lookup_->empty() && lookupShortcut) {
+    endLookup();
+  } else if (lookupOpen || (lookupShortcut && personal_ && CurrentMode(env_) == InputMode::kChinese && composer_->isEmpty() &&
+                            !choosing_ && !env_.userPhrasesPath.empty())) {
     shiftAlone_ = false;
     dictation_.interrupt();
-    return lookupKey(original);
+    const bool handled = lookupKey(original);
+    if (handled || lookupOpen) return handled;
   }
   settleBeforeKey(original);
   KeyEvent event = original;
@@ -878,19 +885,20 @@ void Controller::commitOverflow() {
   if (!count) return;
   std::vector<std::string> sent;
   for (size_t i = 0; i < count; i++) sent.push_back(composer_->typedLetters(i));
+  std::string learnChunk = learningText(composer_->segments(), count);
   std::string text = composer_->popFront(count);
   sendComposed(text);
   // Defer personal.txt learning until the full sentence is explicitly confirmed (avoiding half-baked overflow pollution).
-  pendingLearn_ += text;
+  pendingLearn_ += learnChunk;
   roman_.keys = KeysAfter(roman_.keys, sent, RomanizationOf(spec_.keyboardLayout) >= Romanization::kMicrosoft);
   updateRomanOffers();
   pinnedRow_.reset();
 }
 
-void Controller::commit() {
+void Controller::commit(std::string_view suffix) {
   endLookup();
   if (roman_.preferred && !composer_->isEmpty()) {
-    sendRoman(roman_.offers.front());
+    sendRoman(roman_.offers.front() + std::string(suffix));
     return;
   }
   roman_ = {};
@@ -901,39 +909,50 @@ void Controller::commit() {
   dropSymbolList();  // leaving the app with a list open sends nothing of it
   if (!composer_->isEmpty()) {
     // A pending reading alone commits nothing but still ends the composition.
-    std::string text = kanaForm_.empty() ? composer_->text() : std::exchange(kanaForm_, "");
+    bool hasKanaForm = !kanaForm_.empty();
+    std::string text = hasKanaForm ? std::exchange(kanaForm_, "") : composer_->text();
     std::string sent = composedText(text);
-    std::string learning = std::exchange(pendingLearn_, "") + text;
+    std::string learning = std::exchange(pendingLearn_, "") + (hasKanaForm ? text : learningText(composer_->segments()));
+    if (!suffix.empty()) sent.append(suffix);
     rememberCommitted(sent);
     composer_->clear();
     learn(learning);
     insertText(sent);
     if (isComposing()) return;
-  } else if (listOpen) {
-    client_.setComposition(Composition{});  // the list was all there was: nothing replaces it
+  } else {
+    if (listOpen) client_.setComposition(Composition{});  // the list was all there was: nothing replaces it
+    if (!suffix.empty()) insertText(std::string(suffix));
   }
   choosing_ = false;
   hidePanel();
   flushDictation();
 }
 
+std::string Controller::learningText(const std::vector<Segment>& segments, size_t maxStart) {
+  std::string result;
+  for (const Segment& segment : segments) {
+    if (segment.start < maxStart) result += segment.macro ? " " : segment.text;
+  }
+  return result;
+}
+
 void Controller::commitSentence() {
   composer_->endOpenSyllable();  // 為 for ㄨㄟ typed last without a tone, where 簡拼 is off
   settleRefine();                // that walk dropped the deferred reranking the text was shown with
-  commitText(composer_->text() + composer_->pendingReading());
+  commitText(composer_->text() + composer_->pendingReading(), learningText(composer_->segments()));
 }
 
-void Controller::commitText(const std::string& text) {
+void Controller::commitText(const std::string& text, std::string learning) {
   roman_ = {};
   if (trySendReviewable(text, composer_->segments())) {
     // A synchronous host callback may have started the next composition or a phrase lookup.
     if (isComposing()) return;
   } else {
     std::string sent = composedText(text);
-    std::string learning = std::exchange(pendingLearn_, "") + text;
+    std::string combined = std::exchange(pendingLearn_, "") + learning;
     rememberCommitted(sent);
     composer_->clear();
-    learn(learning);
+    learn(combined);
     insertText(sent);
     if (isComposing()) return;
   }

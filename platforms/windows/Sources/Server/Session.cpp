@@ -39,6 +39,7 @@ std::string Session::answer(Protocol::Message& message) {
     std::lock_guard guard(lock_);
     recorder_.reply = {};
     recorder_.context = message.context;
+    if (message.type == Protocol::Request::kKeyDown) recorder_.contextUnknown = message.contextUnknown;
     controller_->setDeferredRerank(message.refines);
     if (message.type != Protocol::Request::kRefine && message.type != Protocol::Request::kPlace &&
         message.type != Protocol::Request::kState) awaitingRefine_ = false;
