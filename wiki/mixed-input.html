@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中英混打與模式切換 · Project Key Wiki</title>
+<meta name="description" content="同一組按鍵可能是注音、拼音、英文或日文。Project Key 用兩種機制處理：在中文組字中自動辨識英文，以及用 Tab 或模式鍵明確切換。">
+<link rel="canonical" href="https://koukeneko.github.io/Project-Key/wiki/mixed-input.html">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#F2F0EA">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Project Key Wiki">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:url" content="https://koukeneko.github.io/Project-Key/wiki/mixed-input.html">
+<meta property="og:title" content="中英混打與模式切換">
+<meta property="og:description" content="同一組按鍵可能是注音、拼音、英文或日文。Project Key 用兩種機制處理：在中文組字中自動辨識英文，以及用 Tab 或模式鍵明確切換。">
+<meta property="og:image" content="https://koukeneko.github.io/Project-Key/wiki/og.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Project Key Wiki：使用說明與開發文件">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../theme.css">
+<link rel="stylesheet" href="wiki.css">
+<script src="../theme.js"></script>
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到內容</a>
+<header class="top">
+  <button class="menu" type="button" aria-expanded="false" aria-controls="tree">目錄</button>
+  <a class="brand" href="../"><img src="../icon.svg" alt="" width="24" height="24">Project Key</a>
+  <a class="wiki" href="./">Wiki</a>
+  <button class="find" type="button">搜尋 <kbd>/</kbd></button>
+  <a class="gh" href="https://github.com/KoukeNeko/Project-Key">GitHub ↗</a>
+  <button class="theme" type="button" aria-label="暗色模式"></button>
+</header>
+<div class="cols">
+  <nav class="tree" id="tree" aria-label="Wiki 頁面">
+    <ul><li><a href="./">專案總覽</a><ul><li><a href="build.html">從原始碼建置</a></li></ul></li><li><a href="input-methods.html">輸入方式與組字規則</a><ul><li><a href="keybindings.html">完整按鍵表</a></li><li><a href="settings-and-privacy.html">設定、隱私與本機資料</a></li><li><a href="linux-desktop-guide.html">Linux 桌面整合與進階安裝</a></li></ul></li><li><a href="engine.html">核心引擎架構</a><ul><li><a href="controller.html">控制器與按鍵處理</a></li><li><a href="candidates.html">候選字、顯示與送出後重選</a></li><li><a href="zhuyin.html">注音引擎</a></li><li><a href="pinyin.html">拼音引擎</a></li><li><a href="japanese.html">日文引擎</a></li><li><a href="mixed-input.html" aria-current="page">中英混打與模式切換</a></li></ul></li><li><a href="conversion.html">整句選字流程</a><ul><li><a href="lexicon.html">詞庫</a></li><li><a href="decoder.html">格狀解碼器與 n-gram</a></li><li><a href="sentence-model.html">整句模型與背景重排</a></li><li><a href="personalization.html">個人化與學習紀錄</a></li><li><a href="training.html">模型與詞庫訓練</a></li></ul></li><li><a href="speech.html">語音輸入</a></li><li><a href="platforms.html">平台整合架構</a><ul><li><a href="macos.html">macOS</a></li><li><a href="windows.html">Windows 文字服務與伺服器</a></li><li><a href="windows-settings.html">Windows 設定程式與安裝</a></li><li><a href="linux.html">Linux（Fcitx5）</a></li><li><a href="ios.html">iOS 鍵盤</a></li><li><a href="settings.html">設定與儲存</a></li></ul></li><li><a href="quality.html">品質保證總覽</a><ul><li><a href="testing.html">測試與 CI</a></li><li><a href="benchmark.html">選字評測</a></li></ul></li><li><a href="release.html">發行與更新</a></li><li><a href="licenses.html">授權</a></li></ul>
+    <p class="stamp">索引於 2026-12-25<br><a href="https://github.com/KoukeNeko/Project-Key/tree/3fc4214400193d1b6ea003e5299e246ae59007f1">3fc4214</a></p>
+  </nav>
+  <main id="main">
+    <details class="files"><summary>相關原始檔 <small>16</small></summary><ul><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/common/Settings.h">core/<wbr>engine/<wbr>common/<wbr>Settings.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/CandidateGrid.cpp">core/<wbr>engine/<wbr>controller/<wbr>CandidateGrid.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.cpp">core/<wbr>engine/<wbr>controller/<wbr>Controller.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.h">core/<wbr>engine/<wbr>controller/<wbr>Controller.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Environment.h">core/<wbr>engine/<wbr>controller/<wbr>Environment.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Typing.h">core/<wbr>engine/<wbr>controller/<wbr>Typing.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/Domains.h">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>Domains.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/ZhuyinComposer.cpp">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>ZhuyinComposer.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/EnglishWords.h">core/<wbr>engine/<wbr>model/<wbr>EnglishWords.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/InputMacro.h">core/<wbr>engine/<wbr>model/<wbr>InputMacro.h</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/LatticeWalk.cpp">core/<wbr>engine/<wbr>model/<wbr>LatticeWalk.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/MixedWords.cpp">core/<wbr>engine/<wbr>model/<wbr>MixedWords.cpp</a></li><li><a class="cite" href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/SentenceRerank.cpp">core/<wbr>engine/<wbr>model/<wbr>SentenceRerank.cpp</a></li></ul></details>
+    <article>
+<h1>中英混打與模式切換</h1>
+<details class="files here"><summary>本頁目錄</summary><ul><li class="h2"><a href="#三種模式">三種模式</a></li><li class="h2"><a href="#注音中的英文">注音中的英文</a></li><li class="h2"><a href="#判讀規則">判讀規則</a></li><li class="h2"><a href="#數字">數字</a></li><li class="h2"><a href="#英文與混合詞資料">英文與混合詞資料</a></li><li class="h2"><a href="#拼音中的英文">拼音中的英文</a></li><li class="h2"><a href="#tab-轉換">Tab 轉換</a></li><li class="h2"><a href="#中英之間的空格">中英之間的空格</a></li></ul></details>
+<p>同一組按鍵可能是注音、拼音、英文或日文。Project Key 用兩種機制處理：在中文組字中自動辨識英文，以及用 <code>Tab</code> 或模式鍵明確切換。</p>
+<h2 id="三種模式">三種模式</h2>
+<p><code>InputMode</code> 有中、英、日三個值，由 <code>Environment</code> 的 <code>englishMode</code>、<code>japaneseMode</code> 與設定共同推算。繁體與簡體共用中文模式，不另外成為一種模式。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>觸發</th>
+<th>行為</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>單按 <code>Shift</code></td>
+<td>在已啟用的模式間切換；第一下回到先前輸入過的模式，中間沒有其他按鍵時再按會輪到其餘模式</td>
+</tr>
+<tr>
+<td><code>Caps Lock</code></td>
+<td>英文與上次使用的中文或日文互換；中文與日文都啟用而未啟用 <code>Shift</code> 切換時，依中、英、日輪替</td>
+</tr>
+<tr>
+<td><code>setOpen</code></td>
+<td>供系統自己的中英開關使用</td>
+</tr>
+<tr>
+<td><code>Shift</code>+空白鍵</td>
+<td>切換全形與半形</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>Shift</code> 只有在按下與放開之間沒有其他按鍵時才算單按，並可限定左側或右側。<code>Shift</code> 與 <code>Caps Lock</code> 切換都會先送出目前組字；切換模式也會結束進行中的送出後重選。</p>
+<p>「各 App 獨立模式」開啟時，<code>showMode</code> 在焦點移到另一個 App 時保存並還原模式、全半形與繁簡；最先取得焦點的 App 沿用目前狀態，之後第一次出現的 App 從中文、半形開始。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L48-L85" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:48-85</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L152-L161" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:152-161</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L182-L310" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:182-310</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Environment.h#L192-L239" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Environment.h<wbr><span>:192-239</span></a></p>
+<h2 id="注音中的英文">注音中的英文</h2>
+<p>「中英混打」預設開啟，讓英文直接留在注音組字中，例如 <code>USB線</code> 或 <code>GitHub</code>，不必切換模式。它的做法是保留每個音節的原始按鍵，每次輸入後把游標前尚未選定的按鍵整段重新判讀，由 <code>ZhuyinComposer::reparseActiveRun</code> 執行。這部分的實作集中在 <code>MixedInput.cpp</code>；待判讀的按鍵與所有可能的解讀存放在 <code>KeyRun</code>，依序由 <code>addZhuyinEdges</code>、<code>addNumberEdges</code>、<code>addMixedWordEdges</code> 與 <code>addEnglishEdges</code> 等函式加入。</p>
+<p>判讀範圍從游標往前，遇到已選定的字、標點或文字就停止。如果範圍內都是帶聲調且輸入正常的音節（不含數字），而目前的音節只按了一個鍵，就略過重新判讀。</p>
+<figure class="dia"><button type="button" class="zoom" hidden>放大</button><pre class="mermaid">flowchart TD
+  A[&quot;新的按鍵&quot;] --&gt; B[&quot;收集可重新判讀的按鍵&quot;]
+  B --&gt; C[&quot;建立注音、英文、混合詞與數字的邊&quot;]
+  C --&gt; D[&quot;bestPath()&lt;br/&gt;兩狀態動態規劃&quot;]
+  D --&gt; E{&quot;最佳路徑含英文或數字&quot;}
+  E --&gt;|&quot;是&quot;| F[&quot;insertPath()&lt;br/&gt;重建這段讀音格&quot;]
+  E --&gt;|&quot;否&quot;| G[&quot;維持注音&quot;]
+  F --&gt; H[&quot;offerRunnerUps()&lt;br/&gt;記錄落選的解讀為候選&quot;]
+  G --&gt; H
+  H --&gt; I[&quot;walk() 選字&quot;]
+</pre></figure>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L242-L276" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:242-276</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L930-L1044" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:930-1044</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L1110-L1224" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:1110-1224</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/common/Settings.h#L90" class="cite">core/<wbr>engine/<wbr>common/<wbr>Settings.h<wbr><span>:90</span></a></p>
+<h2 id="判讀規則">判讀規則</h2>
+<p>每一種解讀是按鍵序列上的一條邊，各有分數，動態規劃選出總分最高的路徑。狀態只區分「前一條是不是英文」，用來禁止兩段英文直接相連，否則任何長字都能切成幾個短字。</p>
+<p>避免誤判的限制比分數更重要：</p>
+<ul>
+<li>英文只能從判讀範圍的開頭、帶聲調的音節之後、數字或混合詞之後，或英文之間的空格之後開始。</li>
+<li>按鍵本身能組成合法注音時維持注音。未開簡拼與省略聲調時有一個例外：後面接著打字，卻沒有聲調或空白。</li>
+<li>連字號同時是ㄦ，所以兩側都必須是英文，或結果是已知的正式名稱。</li>
+<li>第一個字也能讀成一聲音節的英文片語（例如 <code>up next</code> 也是「因 next」）預設以中文優先，可用「整段英文優先」設定反轉。</li>
+</ul>
+<p>網域名稱也有獨立判斷（<code>Domains.h</code>），因為句點與連字號都是注音鍵。常見的頂級網域可以自動採用，其他頂級網域只列為候選。</p>
+<p>判讀結果是英文或混合詞時，整段成為讀音格的一格並保留原始按鍵，因此繼續輸入或刪除時仍可改判。沒有勝出的英文解讀記為次佳候選，使用者可從候選清單選取。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/Domains.h#L11-L57" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>Domains.h<wbr><span>:11-57</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L694-L728" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:694-728</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L754-L805" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:754-805</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L848-L891" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:848-891</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L930-L960" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:930-960</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L1046-L1108" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:1046-1108</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L1181-L1192" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:1181-1192</span></a></p>
+<h2 id="數字">數字</h2>
+<p>大千配置的數字列同時是注音鍵，<code>2026</code> 也能讀成「但ㄉ」。「中英混打」開啟時，連續兩個以上的數字視為數字，中間可以有小數點或句點，例如 <code>3.14</code> 與 <code>192.168.1.1</code>；後面接的音節照常判讀，例如 <code>2026年</code>。</p>
+<p>哪些情況維持注音，由 <code>addNumberEdges</code> 決定：</p>
+<ul>
+<li>數字連同聲調能拼出詞時，注音優先，例如 <code>284</code> 是「大」，數字排在候選的最後。</li>
+<li>開啟簡拼或省略聲調時，只要數字能拆成音節就維持注音。</li>
+<li>判讀範圍從組字開頭起全是數字時，不從中間切開，所以 <code>5678</code> 不會變成「值78」。</li>
+<li>按鍵既是數字加一個詞，也是符號順序不同的一個音節時，另外列出前者。例如 <code>10u4</code> 是「變」，候選最後有「10億」；排除過「億」就不列出。</li>
+</ul>
+<p>數字的每一位各佔讀音格的一格，可以個別刪除。四位以上的數字、游標停在中間的數字，或後面已有文字的數字，修改後剩下的位數會標記為保留，不再重新判讀成注音。</p>
+<p>單獨一個數字鍵仍是未完成的音節，後面的按鍵才決定它的身分。<code>finishNumber</code> 在組字結束、<code>→</code> 或插入符號時處理：<code>20</code> 收尾為數字而不是「單」；數字後面接冒號這類符號時保留該數字，所以 <code>8:30</code> 不會變成「啊:30」；接句尾標點時則維持注音。</p>
+<p>部分配置的數字鍵不全是注音鍵。倚天的 <code>5</code> 與 <code>6</code> 不是注音鍵，而句點鍵是ㄔ，因此由 <code>startsNumber</code> 讓這兩個數字直接開始組字，才能輸入 <code>5.3</code> 這類小數。許氏與倚天 26 鍵的句點鍵是「。」，夾在兩個數字之間時改為小數點；判斷依據是控制器記錄的前一個按鍵，或平台確認可讀取的游標前文字。</p>
+<p>注音組字中，數字鍵盤的數字與運算符號直接放進組字，不會先送出前面的文字。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/MixedInput.cpp#L560-L639" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>MixedInput.cpp<wbr><span>:560-639</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/ZhuyinComposer.cpp#L377-L497" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>ZhuyinComposer.cpp<wbr><span>:377-497</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/ZhuyinComposer.cpp#L716-L740" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>ZhuyinComposer.cpp<wbr><span>:716-740</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/ZhuyinComposer.cpp#L1015-L1030" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>ZhuyinComposer.cpp<wbr><span>:1015-1030</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp#L327-L332" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp<wbr><span>:327-332</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp#L437-L451" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp<wbr><span>:437-451</span></a></p>
+<h2 id="英文與混合詞資料">英文與混合詞資料</h2>
+<p>判斷「是不是英文」有兩個來源，各平台使用同一份資料，不依賴系統的拼字檢查。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>類別</th>
+<th>資料</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MixedWords</code></td>
+<td><code>core/data/mixed-words/*.txt</code></td>
+<td>混合詞（<code>CP值</code>、<code>T恤</code>）與正式大小寫（<code>ChatGPT</code>、<code>macOS</code>）</td>
+</tr>
+<tr>
+<td><code>EnglishWords</code></td>
+<td><code>core/data/english-words.txt</code></td>
+<td>一般英文單字表</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>MixedWords</code> 的檔案以 Tab 分隔，<code>M</code> 開頭的列記錄英文、注音讀音與顯示文字，<code>C</code> 開頭的列記錄小寫與正式寫法；程式內另有一份預設值，沒有檔案時仍可使用。<code>ResolveEnglish</code> 把按鍵解析為英文：先查正式大小寫，再查單字表，最後對含空格的片語逐字查詢。</p>
+<p><code>InputMacro</code> 是另一種特殊詞條。詞庫中以 <code>MACRO@</code> 開頭的值在查詢時換成當下的日期、時間或年份，因此「今天」這類讀音可以列出日期。這類詞條只作為候選，解碼、整句重排與選字學習都略過它們：句子不會自動換成日期，選用日期也不影響之後的排序。唯一的例外是單音節讀音沒有其他詞可用時。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/MixedWords.cpp#L100-L174" class="cite">core/<wbr>engine/<wbr>model/<wbr>MixedWords.cpp<wbr><span>:100-174</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/MixedWords.cpp#L205-L265" class="cite">core/<wbr>engine/<wbr>model/<wbr>MixedWords.cpp<wbr><span>:205-265</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/EnglishWords.h#L1-L3" class="cite">core/<wbr>engine/<wbr>model/<wbr>EnglishWords.h<wbr><span>:1-3</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/InputMacro.h#L1-L18" class="cite">core/<wbr>engine/<wbr>model/<wbr>InputMacro.h<wbr><span>:1-18</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/LatticeWalk.cpp#L389-L414" class="cite">core/<wbr>engine/<wbr>model/<wbr>LatticeWalk.cpp<wbr><span>:389-414</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/model/SentenceRerank.cpp#L560-L566" class="cite">core/<wbr>engine/<wbr>model/<wbr>SentenceRerank.cpp<wbr><span>:560-566</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/engines/zhuyin/ZhuyinComposer.cpp#L1431-L1443" class="cite">core/<wbr>engine/<wbr>engines/<wbr>zhuyin/<wbr>ZhuyinComposer.cpp<wbr><span>:1431-1443</span></a></p>
+<h2 id="拼音中的英文">拼音中的英文</h2>
+<p>拼音的按鍵本來就是字母，所以不重新判讀，而是由 <code>Controller</code> 的 <code>RomanRun</code> 記錄從頭輸入的整串字母，另外產生英文候選。引擎無法再切出音節時，整串改為原樣保存，不會丟失字母。</p>
+<p><code>updateRomanOffers</code> 依情況決定英文的地位：</p>
+<ul>
+<li>混合詞、無法切成音節的已知英文，或含大寫字母時，英文是首選，空白鍵直接送出英文。</li>
+<li>整串同時是完整的拼音音節時，中文是首選，英文列在候選中。</li>
+<li>簡拼可能誤把英文當成縮寫詞時，英文只由 <code>Tab</code> 接受。</li>
+</ul>
+<p>使用者在候選中選過的英文會以 <code>latin:</code> 加上字母為鍵學習，之後提升為首選；改選中文則會取消這項偏好。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.h#L530-L543" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Controller.h<wbr><span>:530-543</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.cpp#L822-L903" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Controller.cpp<wbr><span>:822-903</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp#L66-L82" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp<wbr><span>:66-82</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp#L292-L300" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp<wbr><span>:292-300</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/CandidateGrid.cpp#L870-L884" class="cite">core/<wbr>engine/<wbr>controller/<wbr>CandidateGrid.cpp<wbr><span>:870-884</span></a></p>
+<h2 id="tab-轉換">Tab 轉換</h2>
+<p>打錯模式時，<code>Tab</code> 可以轉換已輸入的內容。組字中的轉換由 <code>compositionOffer</code> 判斷，英文模式則由 <code>englishRunOffer</code> 判斷；兩者都先在畫面上提示結果，<code>Tab</code> 才會執行。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>目前模式</th>
+<th>條件</th>
+<th>轉換結果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>中文</td>
+<td>按鍵拼成英文</td>
+<td>送出英文，並依設定切到英文模式</td>
+</tr>
+<tr>
+<td>中文</td>
+<td>按鍵不是注音音節，而是日文詞的羅馬字</td>
+<td>換成日文組字</td>
+</tr>
+<tr>
+<td>日文（羅馬字）</td>
+<td>按鍵是英文且不是日文詞</td>
+<td>送出英文</td>
+</tr>
+<tr>
+<td>日文</td>
+<td>整串按鍵都是注音音節且含聲調鍵</td>
+<td>換成中文組字</td>
+</tr>
+<tr>
+<td>英文</td>
+<td>結尾是帶聲調的注音按鍵</td>
+<td>取代已輸入的英文，換成中文組字</td>
+</tr>
+<tr>
+<td>英文</td>
+<td>最後一個字是日文詞的羅馬字且不是英文</td>
+<td>取代該字，換成日文組字</td>
+</tr>
+</tbody>
+</table></div>
+<p>英文模式的按鍵已經由應用程式輸入，所以必須先確認游標前文字與記錄相符，再以 <code>Composition::replaceBefore</code> 取代。英文中的一聲音節與普通單字太相似，因此要求按鍵含有聲調鍵才提示。</p>
+<p>「轉換後切換語言」關閉時，由英文轉成的組字送出後會自動回到英文模式。需要預先告訴系統是否會處理 <code>Tab</code> 的平台，可呼叫 <code>willHandleTab</code>。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L388-L439" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:388-439</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L550-L661" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:550-661</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.cpp#L515-L516" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Controller.cpp<wbr><span>:515-516</span></a></p>
+<h2 id="中英之間的空格">中英之間的空格</h2>
+<p>「中英間加空格」在送出時由 <code>CjkSpaced</code> 處理，在漢字與英數字相接處插入空格，並略過含有網址或電子郵件的文字。英文模式的第一個鍵若緊接在剛送出的中文後面，也會先補一個空格；之後若發現使用者輸入的是網址或電子郵件，且應用程式仍顯示相同內容，就把空格取回。中文模式下由應用程式自行輸入的數字或字母若緊接在剛送出的中文後面，控制器也會先補上空格。</p>
+<p class="src">來源：<a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Typing.h#L60-L85" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Typing.h<wbr><span>:60-85</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/Controller.cpp#L304-L312" class="cite">core/<wbr>engine/<wbr>controller/<wbr>Controller.cpp<wbr><span>:304-312</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ModeSwitch.cpp#L336-L386" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ModeSwitch.cpp<wbr><span>:336-386</span></a> <a href="https://github.com/KoukeNeko/Project-Key/blob/3fc4214400193d1b6ea003e5299e246ae59007f1/core/engine/controller/ComposingKeys.cpp#L401-L404" class="cite">core/<wbr>engine/<wbr>controller/<wbr>ComposingKeys.cpp<wbr><span>:401-404</span></a></p>
+
+    </article>
+    <nav class="near" aria-label="前後頁"><a class="prev" rel="prev" href="japanese.html"><small>上一頁</small>日文引擎</a><a class="next" rel="next" href="conversion.html"><small>下一頁</small>整句選字流程</a></nav>
+  </main>
+  <nav class="toc" aria-label="本頁目錄"><p>本頁目錄</p><ul><li class="h2"><a href="#三種模式">三種模式</a></li><li class="h2"><a href="#注音中的英文">注音中的英文</a></li><li class="h2"><a href="#判讀規則">判讀規則</a></li><li class="h2"><a href="#數字">數字</a></li><li class="h2"><a href="#英文與混合詞資料">英文與混合詞資料</a></li><li class="h2"><a href="#拼音中的英文">拼音中的英文</a></li><li class="h2"><a href="#tab-轉換">Tab 轉換</a></li><li class="h2"><a href="#中英之間的空格">中英之間的空格</a></li></ul></nav>
+</div>
+<dialog class="view" aria-label="架構圖">
+  <form method="dialog"><button>關閉</button></form>
+  <div></div>
+</dialog>
+<dialog class="search" aria-label="搜尋 Wiki">
+  <form method="dialog"><input type="search" aria-label="搜尋" placeholder="搜尋 Wiki" autocomplete="off" spellcheck="false" autofocus><button>關閉</button></form>
+  <p role="status"></p>
+  <ol></ol>
+</dialog>
+</body>
+</html>
