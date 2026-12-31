@@ -213,6 +213,8 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> shuangpinKeys{this, "ShuangpinKeys", "雙拼顯示按鍵", DefaultFlag(Setting::kShuangpinKeys)};
     fcitx::Option<bool> boBan{this, "BoBan", "ㄅ半模式", DefaultFlag(Setting::kBoBan)};
     fcitx::Option<bool> omitTones{this, "OmitTones", "省略聲調", DefaultFlag(Setting::kOmitTones)};
+    fcitx::Option<bool> dropStraySymbols{this, "DropStraySymbols", "移除誤按的注音", DefaultFlag(Setting::kDropStraySymbols)};
+    fcitx::Option<bool> zhuyinAwaitTone{this, "ZhuyinAwaitTone", "按聲調鍵才成字", DefaultFlag(Setting::kZhuyinAwaitTone)};
     fcitx::Option<bool> abbreviated{this, "Abbreviated", "簡拼", DefaultFlag(Setting::kAbbreviated)};
     fcitx::Option<bool> fuzzySounds{this, "FuzzySounds", "近似音", DefaultFlag(Setting::kFuzzySounds)};
     fcitx::Option<bool> mixedInput{this, "MixedInput", "中英混打", DefaultFlag(Setting::kMixedInput)};
@@ -332,6 +334,8 @@ class ConfigSettings : public Settings {
       case Setting::kShuangpinKeys: return *config_.shuangpinKeys;
       case Setting::kBoBan: return *config_.boBan;
       case Setting::kOmitTones: return *config_.omitTones;
+      case Setting::kDropStraySymbols: return *config_.dropStraySymbols;
+      case Setting::kZhuyinAwaitTone: return *config_.zhuyinAwaitTone;
       case Setting::kFuzzySounds: return *config_.fuzzySounds;
       case Setting::kMixedInput: return *config_.mixedInput;
       case Setting::kCjkSpacing: return *config_.cjkSpacing;

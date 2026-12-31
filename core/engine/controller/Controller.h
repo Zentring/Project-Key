@@ -557,6 +557,8 @@ class Controller {
     bool personal = true;
     bool abbreviated = false;
     bool omitTones = false;
+    bool dropStraySymbols = true;
+    bool awaitTone = false;
     bool fuzzy = false;
     bool rememberChoices = false;
     bool openWord = false;

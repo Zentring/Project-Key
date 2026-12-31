@@ -326,7 +326,7 @@ int main() {
 
   config["OmitTones"] = "True";
   config["Abbreviated"] = "True";
-  assert(!enabled("OmitTones"));
+  assert(!enabled("OmitTones") && !enabled("DropStraySymbols"));
   config["Abbreviated"] = "False";
   assert(enabled("OmitTones") && config["OmitTones"] == "True");
   config["BoBan"] = "True";

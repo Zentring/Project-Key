@@ -66,6 +66,8 @@ public sealed partial class MainWindow {
       ("EnglishMode", 1),
       ("BoBan", 0),
       ("OmitTones", 0),
+      ("DropStraySymbols", 1),
+      ("ZhuyinAwaitTone", 0),
       ("DigitPicks", 0),
       ("ShuangpinKeys", 1),
       ("Abbreviated", 0),

@@ -793,9 +793,11 @@ void SettingsWindow::BuildInputs() {
   Localize([card = simplifiedCard] { ToolTipService::SetToolTip(card.grid, box_value(Tr("與繁體中文都開啟時預設輸出簡體，可用選單或快捷鍵切回繁體"))); });
 
   Group(page, "注音");
-  auto boBan = Toggle(), omitTones = Toggle();
+  auto boBan = Toggle(), omitTones = Toggle(), dropStraySymbols = Toggle(), awaitTone = Toggle();
   cards_[L"BoBan"] = AddCard(page, "ㄅ半模式", "輸入聲調後用方向鍵選字，空白鍵翻頁", boBan);
-  cards_[L"OmitTones"] = AddCard(page, "省略聲調", "ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」", omitTones);
+  cards_[L"OmitTones"] = AddCard(page, "省略聲調", "ㄕㄉㄜ 直接成「是的」", omitTones);
+  cards_[L"ZhuyinAwaitTone"] = AddCard(page, "按聲調鍵才成字", "ㄞㄋㄧˇ 成「你」；需關閉中英混打", awaitTone);
+  cards_[L"DropStraySymbols"] = AddCard(page, "移除誤按的注音", "ㄝㄋㄧˇ 成「你」", dropStraySymbols);
   Group(page, "拼音與雙拼");
   auto digitPicks = Toggle(), shuangpinKeys = Toggle();
   cards_[L"DigitPicks"] = AddCard(page, "數字鍵選字", "開啟後無法用數字標聲調", digitPicks);
@@ -815,6 +817,8 @@ void SettingsWindow::BuildInputs() {
   Bind(shuangpinKeys, L"ShuangpinKeys");
   Bind(boBan, L"BoBan", false);
   Bind(omitTones, L"OmitTones", false);
+  Bind(dropStraySymbols, L"DropStraySymbols", true);
+  Bind(awaitTone, L"ZhuyinAwaitTone", false);
 
   Group(page, "中文共用");
   auto abbreviated = Toggle(), fuzzySounds = Toggle(), mixedInput = Toggle(), cjkSpacing = Toggle();
@@ -1558,6 +1562,8 @@ void SettingsWindow::BindAvailability() {
     card(L"ShuangpinKeys").Enable(hasPinyin);
     card(L"BoBan").Enable(hasZhuyin);
     card(L"OmitTones").Enable(canOmitTones);
+    card(L"ZhuyinAwaitTone").Enable(canOmitTones && !on(L"OmitTones") && !mixedInput);
+    card(L"DropStraySymbols").Enable(canOmitTones && !on(L"OmitTones") && (mixedInput || !on(L"ZhuyinAwaitTone")));
     for (const wchar_t* name : {L"Abbreviated", L"MixedInput"}) card(name).Enable(chineseSentence);
     card(L"SpaceAction").Enable(zhuyinSentence);
     for (const wchar_t* name : {L"CandidatePosition", L"ReturnAction", L"AddWordCursor", L"TypingCandidates"}) card(name).Enable(sentenceInput);

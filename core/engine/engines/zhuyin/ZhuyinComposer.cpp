@@ -65,7 +65,7 @@ IComposer::KeyResult ZhuyinComposer::completeWithFirstTone() { return dropStrayS
 // English may have taken its key (Q到).
 IComposer::KeyResult ZhuyinComposer::dropStraySymbol(KeyResult result) {
   const size_t cursor = grid_.cursor();
-  if (abbreviated_ || omitTones_ || result != KeyResult::kHandled || cursor < unbrokenFrom_ + 2 ||
+  if (!dropStraySymbols_ || abbreviated_ || omitTones_ || result != KeyResult::kHandled || cursor < unbrokenFrom_ + 2 ||
       !reading_.isEmpty() || !pendingKeys_.empty() || meta_[cursor - 1].isMixed || grid_.readings()[cursor - 1][0] == '_') {
     return result;
   }
@@ -143,6 +143,12 @@ IComposer::KeyResult ZhuyinComposer::takeReadingKey(char key, bool singleSyllabl
   // Unless English or a mark took the open syllable's keys, which the tone may give back.
   if (reading_.isEmpty() && !isLiteralRunSlot(grid_.cursor()) && (grid_.cursor() == 0 || !meta_[grid_.cursor() - 1].isMixed)) {
     unbrokenFrom_ = grid_.cursor();
+  }
+  // The symbols that the key cannot go on with were hit by mistake, as nothing but a tone makes a word of them (#283).
+  if (awaitsTone() && !singleSyllable && !reading_.isEmpty() && startsSyllable(key)) {
+    shown = shown || readingShown_;
+    hideReading();
+    endReading();
   }
   if ((readingShown_ || !abbreviated_) && !reading_.isEmpty() && startsSyllable(key)) {
     if (singleSyllable) return KeyResult::kInvalid;
@@ -600,6 +606,9 @@ bool ZhuyinComposer::joinPrevious(const BopomofoSyllable& toned, const std::stri
   return false;
 }
 
+// 中英混打 reads the keys again as English, so it loses none of them.
+bool ZhuyinComposer::awaitsTone() const { return awaitTone_ && !abbreviated_ && !omitTones_ && !mixedActive(); }
+
 bool ZhuyinComposer::startsSyllable(char key) const {
   if (!abbreviated_ && !dictionary_->hasUnigrams(reading_.syllable().composedString() + kAnyTone)) return false;
   const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
@@ -620,7 +629,7 @@ bool ZhuyinComposer::startsSyllable(char key) const {
 }
 
 void ZhuyinComposer::showReading(bool ending) {
-  bool early = abbreviated_ || openWord_ || ending;
+  bool early = abbreviated_ || (openWord_ && !awaitsTone()) || ending;
   if (reading_.hasToneMarker() || !early) return;
   std::string reading;
   if (!reading_.syllable().isEmpty()) {
@@ -2130,6 +2139,7 @@ bool ZhuyinComposer::choose(const Segment& segment, const std::string& value, bo
     ZhuyinComposer temp(lm_, bigram_, userModel_, LatticeDecoder::kContextWeight, LatticeDecoder::kTrigramWeight,
                         chars_, LatticeDecoder::kCharWeight, nullptr, abbreviated_, omitTones_, fuzzy_,
                         reading_.keyboardLayout());
+    temp.setDropStraySymbols(dropStraySymbols_);
     std::string raw = ReplaceSoftSpaces(slot.rawKeys);
     bool ok = !raw.empty();
     for (char c : raw) {

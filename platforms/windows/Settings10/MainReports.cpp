@@ -233,7 +233,8 @@ std::wstring SettingsWindow::DiagnosticsReport() {
   lines.push_back(L"InputWindowScale: " + std::to_wstring(Read(L"InputWindowScale", 100)));
   constexpr std::pair<const wchar_t*, int> flags[] = {
       {L"TraditionalChinese", 1}, {L"Simplified", 0},       {L"EnglishMode", 1},        {L"BoBan", 0},
-      {L"OmitTones", 0},          {L"DigitPicks", 0},       {L"ShuangpinKeys", 1},      {L"Abbreviated", 0},
+      {L"OmitTones", 0},          {L"DropStraySymbols", 1},   {L"ZhuyinAwaitTone", 0},
+      {L"DigitPicks", 0},       {L"ShuangpinKeys", 1},      {L"Abbreviated", 0},
       {L"FuzzySounds", 0},        {L"MixedInput", 1},       {L"CapsLockToggle", 0},     {L"EnglishPhraseFirst", 0},
       {L"JapanesePrivate", 0},    {L"JapaneseTraditional", 0}, {L"ModePerApp", 0},     {L"ShowModeOnFocus", 1},
       {L"Juche", 0},              {L"ShiftToggle", 1},      {L"SimplifiedToggle", 0},   {L"FullWidthToggle", 0},

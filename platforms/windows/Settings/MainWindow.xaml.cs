@@ -87,6 +87,8 @@ public sealed partial class MainWindow : Window {
     Bind(ShuangpinKeys, "ShuangpinKeys");
     Bind(BoBan, "BoBan", false);
     Bind(OmitTones, "OmitTones", false);
+    Bind(DropStraySymbols, "DropStraySymbols", true);
+    Bind(ZhuyinAwaitTone, "ZhuyinAwaitTone", false);
     Bind(Abbreviated, "Abbreviated", false);
     Bind(FuzzySounds, "FuzzySounds", false);
     BindEmojiList();
@@ -265,6 +267,8 @@ public sealed partial class MainWindow : Window {
     CompositionLimitCard.IsEnabled = ShuangpinKeysCard.IsEnabled = hasPinyin;
     BoBanCard.IsEnabled = hasZhuyin;
     OmitTonesCard.IsEnabled = canOmitTones;
+    ZhuyinAwaitToneCard.IsEnabled = canOmitTones && !OmitTones.IsOn && !mixedInput;
+    DropStraySymbolsCard.IsEnabled = canOmitTones && !OmitTones.IsOn && (mixedInput || !ZhuyinAwaitTone.IsOn);
     AbbreviatedCard.IsEnabled = MixedInputCard.IsEnabled = chineseSentence;
     SpaceActionCard.IsEnabled = zhuyinSentence;
     CandidatePositionCard.IsEnabled = ReturnActionCard.IsEnabled = AddWordCursorCard.IsEnabled = TypingCandidatesCard.IsEnabled = sentenceInput;

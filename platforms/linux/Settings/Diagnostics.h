@@ -30,7 +30,7 @@ std::string Diagnostics(bool gtk, bool available, Lookup lookup) {
   if (!available) out << "Fcitx5 config unavailable\n";
   // New settings require explicit review before appearing in a report.
   static constexpr std::string_view fields[] = {
-      "TraditionalChinese", "KeyboardLayout", "Simplified", "SimplifiedKeyboardLayout", "BoBan", "OmitTones",
+      "TraditionalChinese", "KeyboardLayout", "Simplified", "SimplifiedKeyboardLayout", "BoBan", "OmitTones", "DropStraySymbols", "ZhuyinAwaitTone",
       "DigitPicks", "CompositionLimit", "ShuangpinKeys", "Abbreviated", "FuzzySounds", "MixedInput", "CjkSpacing", "ZhuyinReconversion", "EnglishMode",
       "CapsLockToggle", "EnglishPhraseFirst", "Japanese", "JapanesePrivate", "JapaneseTraditional", "ModePerApp",
       "ShowModeOnFocus", "Juche", "ShiftToggle", "ShiftSide", "SimplifiedToggle", "FullWidthToggle", "ControlPunctuation", "HalfWidthPunctuation", "BackslashKey", "SymbolKeyboard",

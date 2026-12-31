@@ -154,6 +154,8 @@ void Controller::makeComposer() {
   bool single = RomanizationOf(keyboardLayout) == Romanization::kNone && env_.settings->flag(Setting::kBoBan);
   bool abbreviated = !single && env_.settings->flag(Setting::kAbbreviated);
   bool omitTones = !single && !abbreviated && RomanizationOf(keyboardLayout) == Romanization::kNone && env_.settings->flag(Setting::kOmitTones);
+  bool dropStraySymbols = env_.settings->flag(Setting::kDropStraySymbols);
+  bool awaitTone = env_.settings->flag(Setting::kZhuyinAwaitTone);
   bool fuzzy = env_.settings->flag(Setting::kFuzzySounds);
   bool rememberChoices = !privateJapanese() && env_.settings->flag(Setting::kRememberChoices);
   bool openWord = !single && env_.settings->get(Setting::kReturnAction) == 1;
@@ -167,7 +169,7 @@ void Controller::makeComposer() {
   ReloadLearning(env_);
   if (env_.lm) env_.lm->setJuche(env_.settings->flag(Setting::kJuche));  // a new composition looks dates up again
   // The composer keeps the words it looked up, so new user phrases need a new one.
-  ComposerSpec next{personal_, abbreviated, omitTones, fuzzy, rememberChoices, openWord,
+  ComposerSpec next{personal_, abbreviated, omitTones, dropStraySymbols, awaitTone, fuzzy, rememberChoices, openWord,
                     zhuyinToEnglish, englishPhraseFirst, mixedInput, single, keyboardLayout, japanese,
                     japanese && env_.settings->flag(Setting::kJapaneseTraditional),
                     env_.models, env_.userPhrasesVersion};
@@ -221,6 +223,8 @@ std::unique_ptr<IComposer> Controller::makeMandarin() const {
                                                    env_.chars, LatticeDecoder::kCharWeight,
                                                    learns ? env_.personal : nullptr, spec_.abbreviated,
                                                    spec_.omitTones, spec_.fuzzy, KeyboardLayout(spec_.keyboardLayout));
+    zhuyin->setDropStraySymbols(spec_.dropStraySymbols);
+    zhuyin->setAwaitTone(spec_.awaitTone);
     if (!spec_.boBan && spec_.mixedInput) {
       zhuyin->setMixedConfig(ZhuyinMixedConfig{env_.mixedWords, env_.isEnglish,
                                                spec_.zhuyinToEnglish, spec_.englishPhraseFirst,

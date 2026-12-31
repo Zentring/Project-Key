@@ -99,6 +99,8 @@ class ZhuyinComposer final : public GridComposer {
   // For a composer that only retypes another's keys to read the result: clear() keeps the words it looked up,
   // and it leaves the shared lexicon's pages and the allocator to the composer it serves.
   void setScratch(bool scratch) { scratch_ = scratch; }
+  void setDropStraySymbols(bool drops) { dropStraySymbols_ = drops; }
+  void setAwaitTone(bool awaits) { awaitTone_ = awaits; }
   // Inline English: a capital typed before the keys (Shift+P, then "roject"), and whether the composition ends
   // in an English word that Space can follow with another.
   void setLeadingCapital(char capital);
@@ -180,6 +182,7 @@ class ZhuyinComposer final : public GridComposer {
   KeyResult insertPendingSyllable(const Formosa::Mandarin::BopomofoReadingBuffer& untoned,
                                   const std::string& sylKeys, bool sylOverwritten, bool deferWalk = false);
   bool startsSyllable(char key) const;
+  bool awaitsTone() const;
   bool joinPrevious(const Formosa::Mandarin::BopomofoSyllable& toned,
                     const std::string& sylKeys, bool sylOverwritten);
   void showReading(bool ending = false);
@@ -277,6 +280,8 @@ class ZhuyinComposer final : public GridComposer {
   bool openWord_ = false;
   bool abbreviated_;
   bool omitTones_;
+  bool dropStraySymbols_ = true;
+  bool awaitTone_ = false;
   bool fuzzy_;
   std::vector<SlotMeta> meta_;
   Formosa::Mandarin::BopomofoReadingBuffer reading_;

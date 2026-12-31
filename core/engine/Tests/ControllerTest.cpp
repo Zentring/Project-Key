@@ -4323,6 +4323,48 @@ int main(int argc, char** argv) {
   Type(controller, "g2");  // ㄕ then ㄉ
   assert(client.marked == "ㄉ" && client.panelCaret == 0);
   EscapeAll(controller, client);
+  // A stray ㄝ before a syllable goes, unless 移除誤按的注音 is off.
+  Type(controller, ",su3");
+  assert(client.marked == "你");
+  EscapeAll(controller, client);
+  settings.set(Setting::kDropStraySymbols, 0);
+  Type(controller, ",su3");
+  assert(client.marked == "誒你");
+  EscapeAll(controller, client);
+  settings.remove(Setting::kDropStraySymbols);
+  // With 按聲調鍵才成字 and no 中英混打, only a tone makes a word: a key the syllable cannot take replaces it,
+  // however common its words are (#283).
+  {
+    const int mixedInput = settings.get(Setting::kMixedInput);
+    const int returnAction = settings.get(Setting::kReturnAction);
+    settings.set(Setting::kZhuyinAwaitTone, 1);
+    settings.set(Setting::kMixedInput, 0);
+    for (int action : {0, 1}) {
+      settings.set(Setting::kReturnAction, action);
+      // Each vowel and medial the report lists, then ㄋ: ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦㄧㄨㄩ.
+      for (char stray : std::string("8ik,9ol.0p;/-ujm")) {
+        Type(controller, std::string{stray, 's'});
+        assert(client.marked == "ㄋ");
+        EscapeAll(controller, client);
+      }
+      Type(controller, "9su3");
+      assert(client.marked == "你");
+      EscapeAll(controller, client);
+    }
+    Type(controller, "94su3");  // with its tone, ㄞ was meant
+    assert(client.marked == "愛你");
+    EscapeAll(controller, client);
+    Type(controller, "rup ");  // one syllable typed in order stays whole
+    assert(client.marked == "今");
+    EscapeAll(controller, client);
+    settings.set(Setting::kMixedInput, 1);
+    Type(controller, "9su3");
+    assert(client.marked == "愛你");
+    EscapeAll(controller, client);
+    settings.set(Setting::kMixedInput, mixedInput);
+    settings.set(Setting::kReturnAction, returnAction);
+    settings.remove(Setting::kZhuyinAwaitTone);
+  }
   settings.set(Setting::kOmitTones, 1);
   Type(controller, "suj");
   assert(HasSuffix(client.marked, "ㄨ") && Utf16Length(client.marked) == 2 && client.marked != "ㄋㄨ");

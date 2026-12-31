@@ -307,6 +307,7 @@ std::vector<std::string> ZhuyinComposer::zhuyinFallbackCandidates(const std::str
                                                  LatticeDecoder::kTrigramWeight, chars_, LatticeDecoder::kCharWeight,
                                                  nullptr, abbreviated_, omitTones_, fuzzy_, reading_.keyboardLayout());
     fallback_->setScratch(true);
+    fallback_->setDropStraySymbols(dropStraySymbols_);
   }
   ZhuyinComposer& temp = *fallback_;
   temp.clear();

@@ -111,6 +111,8 @@ enum class Setting {
   kOcrKeepLineBreaks,   // 保留換行: preserve line breaks by default (toggleable per capture in the Toast)
   kOcrQrCode,           // 同時辨識 QR Code: decode QR codes in the selected area
   kOcrEngine,           // 辨識引擎 (OcrEngineMode): 0 系統內建, 1 本機離線模型
+  kDropStraySymbols,    // 移除誤按的注音: a lone ㄝ, ㄟ or ㄥ the next syllable cut short is removed (ZhuyinComposer)
+  kZhuyinAwaitTone,     // 按聲調鍵才成字: without 中英混打, a key the open syllable cannot take replaces it (ZhuyinComposer)
   kCount,               // not a setting: how many there are, for a platform that registers every default
 };
 

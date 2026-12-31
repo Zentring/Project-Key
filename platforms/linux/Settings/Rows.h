@@ -1339,6 +1339,8 @@ bool RowEnabled(const Row& row, Value value) {
   if (key == "BoBan") return hasZhuyin;
   if (key == "SpaceAction" || key == "ZhuyinReconversion") return zhuyinSentence;
   if (key == "OmitTones") return canOmitTones;
+  if (key == "ZhuyinAwaitTone") return canOmitTones && !on("OmitTones") && !mixedInput;
+  if (key == "DropStraySymbols") return canOmitTones && !on("OmitTones") && (mixedInput || !on("ZhuyinAwaitTone"));
   if (key == "FuzzySounds" || key == "HalfWidthPunctuation" || key == "HalfWidthMarks" || key == "BackslashKey" || key == "CjkSpacing") return chinese;
   if (key == "Abbreviated" || key == "MixedInput") return chineseSentence;
   if (key == "KeypadPicks") return canPickByKeypad;
@@ -1499,7 +1501,9 @@ inline const std::vector<Group>& Groups() {
            {Row::kInputMethod, "SimplifiedKeyboardLayout", "輸入方式", nullptr, {}, {}, "Simplified", &simplifiedMethods},
            Row::Heading("注音", Row::Section::Zhuyin),
            {Row::kToggle, "BoBan", "ㄅ半模式", "輸入聲調後用方向鍵選字，空白鍵翻頁"},
-           {Row::kToggle, "OmitTones", "省略聲調", "ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」"},
+           {Row::kToggle, "OmitTones", "省略聲調", "ㄕㄉㄜ 直接成「是的」"},
+           {Row::kToggle, "ZhuyinAwaitTone", "按聲調鍵才成字", "ㄞㄋㄧˇ 成「你」；需關閉中英混打"},
+           {Row::kToggle, "DropStraySymbols", "移除誤按的注音", "ㄝㄋㄧˇ 成「你」"},
            {Row::kToggle, "ZhuyinReconversion", "送出後重選注音詞（Shift+Backspace）"},
            Row::Heading("拼音與雙拼", Row::Section::Pinyin),
            {Row::kToggle, "DigitPicks", "數字鍵選字", "開啟後無法用數字標聲調"},

@@ -11,6 +11,8 @@ FOUNDATION_EXPORT NSString *const PKProofPreviewKey;     // the bubble beside th
 FOUNDATION_EXPORT NSString *const PKChoosingProofKey;    // the row under the candidates while choosing
 FOUNDATION_EXPORT NSString *const PKAbbreviatedKey;      // 簡拼: a lone symbol stands for a syllable
 FOUNDATION_EXPORT NSString *const PKOmitTonesKey;        // a key in the place a whole syllable ends in starts the next
+FOUNDATION_EXPORT NSString *const PKZhuyinAwaitToneKey;  // only a tone makes a word of the symbols typed
+FOUNDATION_EXPORT NSString *const PKDropStraySymbolsKey; // a stray ㄝ, ㄟ or ㄥ before a syllable is removed
 FOUNDATION_EXPORT NSString *const PKFuzzySoundsKey;       // 近似音: the words of a near sound are offered too
 FOUNDATION_EXPORT NSString *const PKEmojiListKey;         // 表情符號表: opens the emoji with EmojiKey (default ~); off, ~ types ～
 FOUNDATION_EXPORT NSString *const PKEmojiKeyCodeKey;      // 表情符號表鍵: keyCode (default kVK_ANSI_Grave)
