@@ -58,7 +58,8 @@ class ZhuyinSession final : public IInputSession {
     dropSymbolList();
     choosing_ = false;
   }
-  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const override;
+  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                  uint32_t& sentenceCaretOut) const override;
   const std::string* activeCompositionSnippet() const override;
   bool expandCompositionSnippet() override;
   void toggleProofAndRefresh() override;
@@ -86,8 +87,8 @@ class ZhuyinSession final : public IInputSession {
   bool applyConvertedKeys(const std::string& keys) override;
 
   // Called by Controller before handleKey for key-level number tracking & leading capital reset on mode switch.
-  void beginKeyStep();
-  void clearLeadingCapital() { capital_ = 0; }
+  void beginKeyStep() override;
+  void clearLeadingCapital() override { capital_ = 0; }
 
  private:
   enum ProofMode { kProofAlways = 0, kProofWhenDoubtful = 1, kProofOff = 2 };

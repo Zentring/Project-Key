@@ -671,7 +671,7 @@ struct WelcomeDirection {
   std::string japanese = "關閉";  // 關閉, 羅馬字, 注音, かな
   std::string layout = "大千";
   bool boBan = false;
-  bool digitPicks = false;
+  bool digitPicks = true;
   bool mixedInput = true;
   int switchKey = 0;  // 0 Shift, 1 Caps Lock, 2 Both
   bool vertical = false;
@@ -702,7 +702,6 @@ inline void ApplyWelcomePreset(WelcomeDirection& dir, int preset) {
       dir.japanese = "關閉";
       dir.layout = "大千";
       dir.boBan = false;
-      dir.digitPicks = false;
       dir.mixedInput = true;
       break;
     case 1:
@@ -711,7 +710,6 @@ inline void ApplyWelcomePreset(WelcomeDirection& dir, int preset) {
       dir.japanese = "關閉";
       dir.layout = "大千";
       dir.boBan = true;
-      dir.digitPicks = false;
       dir.mixedInput = false;
       break;
     case 2:
@@ -729,7 +727,6 @@ inline void ApplyWelcomePreset(WelcomeDirection& dir, int preset) {
       dir.japanese = "羅馬字";
       dir.layout = "大千";
       dir.boBan = false;
-      dir.digitPicks = false;
       dir.mixedInput = true;
       break;
     default:
@@ -768,7 +765,7 @@ WelcomeDirection DirectionFromConfig(Lookup value) {
   std::string layout = value("KeyboardLayout");
   if (!layout.empty()) dir.layout = layout;
   dir.boBan = flag("BoBan", false);
-  dir.digitPicks = flag("DigitPicks", false);
+  dir.digitPicks = flag("DigitPicks", true);
   dir.mixedInput = flag("MixedInput", true);
   bool shift = flag("ShiftToggle", true);
   bool caps = flag("CapsLockToggle", false);
@@ -784,12 +781,14 @@ inline std::vector<std::pair<std::string, std::string>> WelcomeConfigUpdates(con
       {"Japanese", dir.japanese.empty() ? "關閉" : dir.japanese},
       {"KeyboardLayout", dir.layout.empty() ? "大千" : dir.layout},
       {"BoBan", (dir.isZhuyin() && dir.boBan) ? "True" : "False"},
-      {"DigitPicks", (!dir.isZhuyin() && dir.digitPicks) ? "True" : "False"},
       {"MixedInput", dir.mixedInput ? "True" : "False"},
       {"ShiftToggle", dir.switchKey != 1 ? "True" : "False"},
       {"CapsLockToggle", dir.switchKey != 0 ? "True" : "False"},
       {"Vertical", dir.vertical ? "直式" : "橫式"},
   };
+  if (!dir.isZhuyin()) {
+    out.push_back({"DigitPicks", dir.digitPicks ? "True" : "False"});
+  }
   if (dir.simplified && !dir.traditional) {
     out.push_back({"SimplifiedKeyboardLayout", "與繁體相同"});
   }

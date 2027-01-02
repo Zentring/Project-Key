@@ -68,7 +68,8 @@ class PinyinSession final : public IInputSession {
     dropSymbolList();
     choosing_ = false;
   }
-  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const override;
+  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                  uint32_t& sentenceCaretOut) const override;
   const std::string* activeCompositionSnippet() const override;
   bool expandCompositionSnippet() override;
   void showSymbolKeyboardProof(PanelContent& content) const override;

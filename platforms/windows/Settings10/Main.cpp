@@ -852,7 +852,7 @@ void SettingsWindow::BuildInputs() {
   auto compositionLimit = Combo(limitNames);
   cards_[L"CompositionLimit"] = AddCard(page, "組字音節上限", "超過上限時，自動送出前面的完整詞，保留後面的音節供修改", compositionLimit);
   cards_[L"ShuangpinKeys"] = AddCard(page, "雙拼顯示按鍵", "組字區顯示按下的雙拼鍵，不展開為漢語拼音", shuangpinKeys);
-  Bind(digitPicks, L"DigitPicks", false);
+  Bind(digitPicks, L"DigitPicks", true);
   Bind(compositionLimit, L"CompositionLimit", 0, limits);
   Bind(shuangpinKeys, L"ShuangpinKeys");
   Bind(boBan, L"BoBan", false);

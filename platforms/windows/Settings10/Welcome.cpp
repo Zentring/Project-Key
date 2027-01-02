@@ -300,7 +300,7 @@ class WelcomeWindow : public XamlWindow {
     if (!traditional_ && !simplified_ && japanese_ == 0) traditional_ = true;
     layout_ = Read(L"KeyboardLayout", 0);
     boBan_ = Read(L"BoBan", 0) != 0;
-    digitPicks_ = Read(L"DigitPicks", 0) != 0;
+    digitPicks_ = Read(L"DigitPicks", 1) != 0;
     mixedInput_ = Read(L"MixedInput", 1) != 0;
     bool shift = Read(L"ShiftToggle", 1) != 0, caps = Read(L"CapsLockToggle", 0) != 0;
     switchMode_ = shift && caps ? 2 : (caps && !shift ? 1 : 0);
@@ -316,7 +316,7 @@ class WelcomeWindow : public XamlWindow {
     if (simplified_ && !traditional_) Write(L"SimplifiedKeyboardLayout", -1);
     bool isZh = layout_ < 5;
     Write(L"BoBan", isZh && boBan_ ? 1 : 0);
-    Write(L"DigitPicks", !isZh && digitPicks_ ? 1 : 0);
+    if (!isZh) Write(L"DigitPicks", digitPicks_ ? 1 : 0);
     Write(L"MixedInput", mixedInput_ ? 1 : 0);
     Write(L"ShiftToggle", switchMode_ != 1 ? 1 : 0);
     Write(L"CapsLockToggle", switchMode_ != 0 ? 1 : 0);
@@ -448,10 +448,10 @@ class WelcomeWindow : public XamlWindow {
       Find<ToggleButton>(name).Click([this, id](auto&&, auto&&) {
         if (syncing_) return;
         Find<TextBlock>(L"GuardText").Text(L"");
-        if (id == 0) { traditional_ = true; simplified_ = false; japanese_ = 0; layout_ = 0; boBan_ = false; digitPicks_ = false; mixedInput_ = true; }
-        else if (id == 1) { traditional_ = true; simplified_ = false; japanese_ = 0; layout_ = 0; boBan_ = true; digitPicks_ = false; mixedInput_ = false; }
+        if (id == 0) { traditional_ = true; simplified_ = false; japanese_ = 0; layout_ = 0; boBan_ = false; mixedInput_ = true; }
+        else if (id == 1) { traditional_ = true; simplified_ = false; japanese_ = 0; layout_ = 0; boBan_ = true; mixedInput_ = false; }
         else if (id == 2) { traditional_ = false; simplified_ = true; japanese_ = 0; layout_ = 5; boBan_ = false; digitPicks_ = true; mixedInput_ = true; }
-        else if (id == 3) { traditional_ = true; simplified_ = false; japanese_ = 1; layout_ = 0; boBan_ = false; digitPicks_ = false; mixedInput_ = true; }
+        else if (id == 3) { traditional_ = true; simplified_ = false; japanese_ = 1; layout_ = 0; boBan_ = false; mixedInput_ = true; }
         dirty_ = true;
         SyncDirectionUI();
       });
@@ -573,7 +573,7 @@ class WelcomeWindow : public XamlWindow {
   int step_ = -1;
   int page_ = 1;
   bool syncing_ = false, dirty_ = false;
-  bool traditional_ = true, simplified_ = false, boBan_ = false, digitPicks_ = false, mixedInput_ = true, vertical_ = false;
+  bool traditional_ = true, simplified_ = false, boBan_ = false, digitPicks_ = true, mixedInput_ = true, vertical_ = false;
   int japanese_ = 0, layout_ = 0, switchMode_ = 0;
 };
 

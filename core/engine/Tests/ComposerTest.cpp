@@ -3248,6 +3248,20 @@ int main(int argc, char** argv) {
       assert(pre.text == "ni hao" && pre.caret == 5);
       assert(py.deleteForwardAtom() && py.atomCount() == 4);
     }
+    // Mid-word Delete / Backspace leaving unparseable prefix (nihao -> ihao) preserves remaining letters.
+    {
+      auto py = makeNativePinyin();
+      typePy(py, "nihao");
+      py.setAtomCursor(0);
+      assert(py.deleteForwardAtom() && !py.isEmpty() && py.atomCount() == 4);
+      auto pre = py.formatPreedit(/*shuangpinKeys=*/false);
+      assert(pre.text == "ihao" && pre.caret == 0);
+      assert(py.text() == "i好");
+      assert(py.typeReadingKey('n') == ProjectKey::IComposer::KeyResult::kHandled);
+      assert(py.text() == "你好");
+      py.setAtomCursor(1);
+      assert(py.backspace() && !py.isEmpty() && py.formatPreedit(/*shuangpinKeys=*/false).text == "ihao");
+    }
     // Progressive candidates: Candidate 0 = full decoded sentence over >= 2 unlocked segments, never Zhuyin.
     {
       auto py = makeNativePinyin();

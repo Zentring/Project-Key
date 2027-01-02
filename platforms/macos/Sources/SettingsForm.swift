@@ -435,7 +435,7 @@ struct SettingsForm: View {
   @AppStorage("InterfaceLanguage") private var interfaceLanguage = 0
   private func ui(_ source: String) -> String { interfaceText(source, interfaceLanguage) }
 
-  @AppStorage(PKDigitPicksKey) private var digitPicks = false
+  @AppStorage(PKDigitPicksKey) private var digitPicks = true
   @AppStorage(PKJucheKey) private var juche = false
   @AppStorage(PKCompositionLimitKey) private var compositionLimit = 0
   @AppStorage(PKShuangpinKeysKey) private var shuangpinKeys = true

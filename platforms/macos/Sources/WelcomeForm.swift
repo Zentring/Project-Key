@@ -114,7 +114,7 @@ struct WelcomeForm: View {
   @AppStorage(PKKeyboardLayoutKey, store: PKDefaults()) private var keyboardLayout = 0
   @AppStorage(PKSimplifiedKeyboardLayoutKey, store: PKDefaults()) private var simplifiedKeyboardLayout = -1
   @AppStorage(PKBoBanKey, store: PKDefaults()) private var boBan = false
-  @AppStorage(PKDigitPicksKey, store: PKDefaults()) private var digitPicks = false
+  @AppStorage(PKDigitPicksKey, store: PKDefaults()) private var digitPicks = true
   @AppStorage(PKMixedInputKey, store: PKDefaults()) private var mixedInput = true
   @AppStorage(PKShiftToggleKey, store: PKDefaults()) private var shiftToggle = true
   @AppStorage(PKCapsLockToggleKey, store: PKDefaults()) private var capsLockToggle = false
@@ -165,17 +165,17 @@ struct WelcomeForm: View {
     switch id {
     case 0:
       traditional = true; simplified = false; japanese = 0
-      keyboardLayout = 0; boBan = false; digitPicks = false; mixedInput = true
+      keyboardLayout = 0; boBan = false; mixedInput = true
     case 1:
       traditional = true; simplified = false; japanese = 0
-      keyboardLayout = 0; boBan = true; digitPicks = false; mixedInput = false
+      keyboardLayout = 0; boBan = true; mixedInput = false
     case 2:
       traditional = false; simplified = true; japanese = 0
       keyboardLayout = 5; simplifiedKeyboardLayout = -1
       boBan = false; digitPicks = true; mixedInput = true
     case 3:
       traditional = true; simplified = false; japanese = 1
-      keyboardLayout = 0; boBan = false; digitPicks = false; mixedInput = true
+      keyboardLayout = 0; boBan = false; mixedInput = true
     default:
       break
     }

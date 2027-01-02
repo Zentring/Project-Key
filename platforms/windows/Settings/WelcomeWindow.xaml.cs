@@ -37,7 +37,7 @@ public sealed partial class WelcomeWindow : Window {
   private int japanese;
   private int keyboardLayout;
   private bool boBan;
-  private bool digitPicks;
+  private bool digitPicks = true;
   private bool mixedInput = true;
   private int switchMode;
   private bool vertical;
@@ -116,7 +116,7 @@ public sealed partial class WelcomeWindow : Window {
     if (!traditional && !simplified && japanese == 0) traditional = true;
     keyboardLayout = ReadReg("KeyboardLayout", 0);
     boBan = ReadReg("BoBan", 0) != 0;
-    digitPicks = ReadReg("DigitPicks", 0) != 0;
+    digitPicks = ReadReg("DigitPicks", 1) != 0;
     mixedInput = ReadReg("MixedInput", 1) != 0;
     bool shift = ReadReg("ShiftToggle", 1) != 0;
     bool caps = ReadReg("CapsLockToggle", 0) != 0;
@@ -133,7 +133,7 @@ public sealed partial class WelcomeWindow : Window {
     if (simplified && !traditional) WriteReg("SimplifiedKeyboardLayout", -1);
     bool isZh = keyboardLayout < 5;
     WriteReg("BoBan", isZh && boBan ? 1 : 0);
-    WriteReg("DigitPicks", !isZh && digitPicks ? 1 : 0);
+    if (!isZh) WriteReg("DigitPicks", digitPicks ? 1 : 0);
     WriteReg("MixedInput", mixedInput ? 1 : 0);
     WriteReg("ShiftToggle", switchMode != 1 ? 1 : 0);
     WriteReg("CapsLockToggle", switchMode != 0 ? 1 : 0);
@@ -273,10 +273,10 @@ public sealed partial class WelcomeWindow : Window {
     int id = int.Parse((string)btn.Tag);
     GuardText.Text = "";
     switch (id) {
-      case 0: traditional = true; simplified = false; japanese = 0; keyboardLayout = 0; boBan = false; digitPicks = false; mixedInput = true; break;
-      case 1: traditional = true; simplified = false; japanese = 0; keyboardLayout = 0; boBan = true; digitPicks = false; mixedInput = false; break;
+      case 0: traditional = true; simplified = false; japanese = 0; keyboardLayout = 0; boBan = false; mixedInput = true; break;
+      case 1: traditional = true; simplified = false; japanese = 0; keyboardLayout = 0; boBan = true; mixedInput = false; break;
       case 2: traditional = false; simplified = true; japanese = 0; keyboardLayout = 5; boBan = false; digitPicks = true; mixedInput = true; break;
-      case 3: traditional = true; simplified = false; japanese = 1; keyboardLayout = 0; boBan = false; digitPicks = false; mixedInput = true; break;
+      case 3: traditional = true; simplified = false; japanese = 1; keyboardLayout = 0; boBan = false; mixedInput = true; break;
     }
     dirty = true;
     SyncDirectionUI();

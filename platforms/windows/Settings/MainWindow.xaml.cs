@@ -82,7 +82,7 @@ public sealed partial class MainWindow : Window {
     Bind(SwitchLife, "SwitchLife", 50000000, [0, 10000000, 20000000, 50000000, 80000000, 100000000]);
     SwitchLifeCard.IsEnabled = TypingStats.IsOn;
     TypingStats.Toggled += (_, _) => SwitchLifeCard.IsEnabled = TypingStats.IsOn;
-    Bind(DigitPicks, "DigitPicks", false);
+    Bind(DigitPicks, "DigitPicks", true);
     Bind(Juche, "Juche", false);
     BindCompositionLimit();
     Bind(ShuangpinKeys, "ShuangpinKeys");

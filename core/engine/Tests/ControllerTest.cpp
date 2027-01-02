@@ -12744,9 +12744,42 @@ int main(int argc, char** argv) {
     pyClient.committed.clear();
     Type(pyCtrl, "nihao");
     assert(pyClient.marked == "你好" && pyClient.panel.spelling == "ni hao" && pyClient.panel.selectedRow == 0);
+    assert(pyClient.caret == 2);
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kHome)) && pyClient.caret == 0);
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kEnd)) && pyClient.caret == 2);
     assert(pyCtrl.handleKey(Special(ProjectKey::Key::kLeft)) && pyClient.panel.spelling == "ni ha‸o");
     assert(pyCtrl.handleKey(Special(ProjectKey::Key::kSpace)) && pyClient.committed == "你好" && pyClient.marked.empty());
     pyPrefs.remove(Setting::kPinyinPreeditStyle);
+
+    // 5b. With kTypingCandidates=0, digits stay tone keys even when kDigitPicks=1 (default).
+    pyPrefs.set(Setting::kTypingCandidates, 0);
+    pyClient.committed.clear();
+    Type(pyCtrl, "ni3hao3");
+    assert(!pyClient.panelVisible && pyClient.committed.empty());
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kSpace)) && pyClient.committed == "你好");
+    pyPrefs.remove(Setting::kTypingCandidates);
+
+    // 5c. Undo once after two progressive picks keeps earlier committed word on Enter.
+    pyClient.committed.clear();
+    Type(pyCtrl, "woaibeijing");
+    auto pickWord = [&](const std::string& word) {
+      const auto& cands = pyCtrl.candidates();
+      auto it = std::find(cands.begin(), cands.end(), word);
+      assert(it != cands.end());
+      pyCtrl.choose(static_cast<int>(it - cands.begin()));
+    };
+    pickWord("我");
+    pickWord("愛");
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kBackspace)));
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kReturn)));
+    assert(pyClient.committed == "我aibeijing");
+
+    // 5d. English literal followed by '-' commits 'X' and handles '-' as punctuation instead of paging.
+    pyClient.committed.clear();
+    assert(pyCtrl.handleKey(Press("X")));
+    assert(pyCtrl.handleKey(Press("-")));
+    assert(pyClient.committed == "X" && !pyClient.marked.empty() && pyClient.marked != "X");
+    EscapeAll(pyCtrl, pyClient);
 
     // 6. Clean 3-IME session switching: Pinyin -> Zhuyin -> Pinyin without state leakage.
     pyPrefs.set(Setting::kKeyboardLayout, 0);

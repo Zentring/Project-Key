@@ -333,10 +333,13 @@ void PinyinSession::commit(std::string_view suffix, bool) {
     composer_->clear();
     host_.learn(learning);
     host_.insertText(sent);
-    if (isComposing()) return;
+    if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   } else {
     if (listOpen) host_.client().setComposition(Composition{});
-    if (!suffix.empty()) host_.insertText(std::string(suffix));
+    if (!suffix.empty()) {
+      host_.insertText(std::string(suffix));
+      if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
+    }
   }
   choosing_ = false;
   cursorMoved_ = false;
@@ -360,7 +363,7 @@ void PinyinSession::commitText(const std::string& text, std::string learning) {
   composer_->clear();
   host_.learn(combined);
   host_.insertText(sent);
-  if (isComposing()) return;
+  if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   commit();
 }
 
@@ -620,9 +623,11 @@ bool PinyinSession::undoChoice() {
   std::optional<size_t> start = composer_->undoChoice();
   if (!start) return false;
   bool reopen = std::exchange(choosing_, false);
-  roman_.keys = composer_->rawAtomKeys();
-  roman_.literal = false;
-  updateRomanOffers();
+  roman_ = {};
+  if (!composer_->hasLocks()) {
+    roman_.keys = composer_->rawAtomKeys();
+    updateRomanOffers();
+  }
   if (reopen) openChoosing(/*selectSecond=*/false);
   else refresh();
   return true;
@@ -706,7 +711,10 @@ void PinyinSession::typeRoman(char key) {
 }
 
 bool PinyinSession::handlePagingKey(char key) {
-  if (composer_->isEmpty() || hasPendingPunctuation() || !symbolReading_.empty()) return false;
+  if (composer_->isEmpty() || hasPendingPunctuation() || !symbolReading_.empty() ||
+      roman_.literal || roman_.preferred) {
+    return false;
+  }
   // Don't hijack '-' or '.' when typing an email address (e.g. a@b-c.com).
   if (!roman_.keys.empty() && roman_.keys.find('@') != std::string::npos && (key == '-' || key == '.')) return false;
   const bool next = key == '=' || (commaPeriodPaging() && key == '.');
@@ -903,8 +911,11 @@ bool PinyinSession::typeCharacter(const KeyEvent& event, bool empty) {
   }
   // Digit selection from the live candidate row (enabled by default in Pinyin!).
   // While typing a literal/English alphanumeric token (e.g. MyPass123, user123@gmail.com), digits extend the token.
-  bool picks = event.numpad ? env.settings->flag(Setting::kKeypadPicks)
-                            : !event.shift && digitsPick() && !roman_.literal && !roman_.preferred;
+  // Digits only pick when the candidate row is actually visible; otherwise digits stay as tone keys.
+  const bool candidatesVisible = env.candidatesAlwaysOpen || env.settings->flag(Setting::kTypingCandidates);
+  bool picks = candidatesVisible &&
+               (event.numpad ? env.settings->flag(Setting::kKeypadPicks)
+                             : !event.shift && digitsPick() && !roman_.literal && !roman_.preferred);
   if (picks && !empty && !event.control && key >= '1' && key < '1' + columns() &&
       !pager_.candidates.empty() && !hasPendingPunctuation()) {
     int row = pager_.rowOf(pager_.selection);
@@ -1339,15 +1350,49 @@ bool PinyinSession::insertHostLiteral(const std::string& committed) {
   return true;
 }
 
-bool PinyinSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const {
+namespace {
+
+uint32_t SentenceCaretOf(const PinyinComposer& composer) {
+  if (composer.segments().empty()) {
+    const uint32_t pendingLen = Utf16Length(composer.pendingReading());
+    return std::min<uint32_t>(pendingLen, static_cast<uint32_t>(composer.atomCursor()));
+  }
+  const size_t sylCursor = composer.cursor();
+  uint32_t caret = 0;
+  for (const Segment& seg : composer.segments()) {
+    if (sylCursor <= seg.start) break;
+    if (sylCursor >= seg.start + seg.length) {
+      caret += Utf16Length(seg.text);
+    } else {
+      size_t pos = 0;
+      for (size_t i = seg.start; i < sylCursor && pos < seg.text.size(); ++i) {
+        NextCodePoint(seg.text, pos);
+      }
+      caret += Utf16Length(seg.text.substr(0, pos));
+      break;
+    }
+  }
+  const std::string pending = composer.pendingReading();
+  if (!pending.empty() && sylCursor >= composer.readingCount()) {
+    caret += Utf16Length(pending);
+  }
+  return caret;
+}
+
+}  // namespace
+
+bool PinyinSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                               uint32_t& sentenceCaretOut) const {
   if (!composer_ || composer_->isEmpty()) return false;
   auto preedit = composer_->formatPreedit(shuangpinKeys());
   if (roman_.preferred) {
     composition = Composition{roman_.keys, Utf16Length(roman_.keys), 0, 0, 0};
     sentenceOut = roman_.offers.front();
+    sentenceCaretOut = Utf16Length(sentenceOut);
   } else {
     composition = Composition{preedit.text, preedit.caret, 0, 0, 0};
     sentenceOut = composer_->text() + composer_->pendingReading();
+    sentenceCaretOut = SentenceCaretOf(*composer_);
   }
   return true;
 }
@@ -1610,7 +1655,7 @@ void PinyinSession::refresh() {
   } else if (inlineHanziStyle()) {
     // Style 1 (微軟 / macOS 拼音風格): inline displays live decoded Hanzi; candidate panel top line displays segmented Pinyin.
     composition.text = decodedSentence;
-    composition.caret = Utf16Length(decodedSentence);
+    composition.caret = SentenceCaretOf(*composer_);
     composition.replaceBefore = host_.takeReplacing();
   } else {
     // Style 0 (搜狗 / Rime / Fcitx5 風格，預設): inline displays confirmed Hanzi + segmented Pinyin; Candidate 1 = full sentence.

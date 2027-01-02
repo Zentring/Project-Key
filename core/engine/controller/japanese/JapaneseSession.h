@@ -60,7 +60,8 @@ class JapaneseSession final : public IInputSession {
     dropSymbolList();
     choosing_ = false;
   }
-  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const override;
+  bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                  uint32_t& sentenceCaretOut) const override;
   void toggleProofAndRefresh() override;
   void showSymbolKeyboardProof(PanelContent& content) const override;
 

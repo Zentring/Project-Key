@@ -35,6 +35,8 @@ struct CrossModeOffer {
   std::string keys;
 };
 
+class IInputSession;
+
 // Narrow callback interface provided by the Controller shell to the active IInputSession.
 class SessionHost {
  public:
@@ -88,6 +90,7 @@ class SessionHost {
                                  const std::vector<Segment>& segments) = 0;
 
   // Mode switches and cross-mode conversion helpers.
+  virtual bool isActiveSession(const IInputSession* session) const = 0;
   virtual void setMode(InputMode mode) = 0;
   virtual bool loadJapanese(bool pairs) = 0;
   virtual bool switchToJapaneseWithKana(const std::string& kana, const std::string& rawKeys) = 0;
@@ -138,9 +141,11 @@ class IInputSession {
   virtual bool insertHostLiteral(const std::string& committed) { return insertSymbolLiteral(committed); }
   virtual bool openEmojiList() = 0;
   virtual void dropSymbolListForOverlay() {}
-  virtual bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const {
+  virtual bool composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                          uint32_t& sentenceCaretOut) const {
     (void)composition;
     (void)sentenceOut;
+    (void)sentenceCaretOut;
     return false;
   }
   virtual const std::string* activeCompositionSnippet() const { return nullptr; }

@@ -171,6 +171,7 @@ std::string ZhuyinSession::syncConfig() {
   refine_.drop(*env.refines);
   spec_ = next;
   dropScratch();
+  if (spec_.rememberChoices && host_.personal()) EnsurePinyinLearning(env);
   composer_ = makeComposerInstance(/*scratch=*/false);
   composer_->setOpenWord(spec_.openWord);
   return notice;
@@ -457,10 +458,13 @@ void ZhuyinSession::commit(std::string_view suffix, bool recoverEnglish) {
     composer_->clear();
     host_.learn(learning);
     host_.insertText(sent);
-    if (isComposing()) return;
+    if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   } else {
     if (listOpen) host_.client().setComposition(Composition{});
-    if (!suffix.empty()) host_.insertText(std::string(suffix));
+    if (!suffix.empty()) {
+      host_.insertText(std::string(suffix));
+      if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
+    }
   }
   choosing_ = false;
   rowSegment_.reset();
@@ -487,7 +491,7 @@ void ZhuyinSession::commitText(const std::string& text, std::string learning) {
         composer_->clear();
         host_.rememberCommitted(sent);
         host_.insertText(sent);
-        if (isComposing()) return;
+        if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
         commit();
         return;
       }
@@ -499,7 +503,7 @@ void ZhuyinSession::commitText(const std::string& text, std::string learning) {
   composer_->clear();
   host_.learn(combined);
   host_.insertText(sent);
-  if (isComposing()) return;
+  if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   commit();
 }
 
@@ -1944,13 +1948,15 @@ bool ZhuyinSession::insertHostLiteral(const std::string& committed) {
   return true;
 }
 
-bool ZhuyinSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const {
+bool ZhuyinSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                               uint32_t& sentenceCaretOut) const {
   if (!composer_ || composer_->isEmpty()) return false;
   PanelContent existing;
   MarkedText marked = markText(std::nullopt, existing);
   composition = Composition{ToUtf8(marked.text), marked.caret, 0, 0, 0};
   sentenceOut.clear();
   for (const std::string& seg : existing.segments) sentenceOut += seg;
+  sentenceCaretOut = composition.caret;
   return true;
 }
 

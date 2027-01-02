@@ -221,7 +221,7 @@ void JapaneseSession::commitText(const std::string& text) {
   rememberCommittedText(sent);
   composer_->clear();
   host_.insertText(sent);
-  if (isComposing()) return;
+  if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   commit();
 }
 
@@ -238,10 +238,13 @@ void JapaneseSession::commit(std::string_view suffix, bool) {
     rememberCommittedText(sent);
     composer_->clear();
     host_.insertText(sent);
-    if (isComposing()) return;
+    if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
   } else {
     if (listOpen) host_.client().setComposition(Composition{});
-    if (!suffix.empty()) host_.insertText(std::string(suffix));
+    if (!suffix.empty()) {
+      host_.insertText(std::string(suffix));
+      if (!host_.isActiveSession(this) || isComposing() || host_.isCodePointOpen()) return;
+    }
   }
   choosing_ = false;
   rowSegment_.reset();
@@ -1151,13 +1154,15 @@ bool JapaneseSession::insertSymbolLiteral(const std::string& committed) {
   return true;
 }
 
-bool JapaneseSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut) const {
+bool JapaneseSession::composePreviewForCodePoint(Composition& composition, std::string& sentenceOut,
+                                                 uint32_t& sentenceCaretOut) const {
   if (!composer_ || composer_->isEmpty()) return false;
   PanelContent existing;
   MarkedText marked = markText(std::nullopt, existing);
   composition = Composition{ToUtf8(marked.text), marked.caret, 0, 0, 0};
   sentenceOut.clear();
   for (const std::string& seg : existing.segments) sentenceOut += seg;
+  sentenceCaretOut = composition.caret;
   return true;
 }
 

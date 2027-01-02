@@ -179,6 +179,7 @@ class Controller : private SessionHost {
   bool startCommitReview(const std::string& text, const std::string& sent,
                          const std::vector<Segment>& segments) override;
 
+  bool isActiveSession(const IInputSession* session) const override { return session_.get() == session; }
   void setMode(InputMode mode) override;
   bool loadJapanese(bool pairs) override;
   bool switchToJapaneseWithKana(const std::string& kana, const std::string& rawKeys) override;
@@ -245,7 +246,7 @@ class Controller : private SessionHost {
   Client& client_;
   DictationController dictation_;
   std::string dictated_;
-  std::unique_ptr<IInputSession> session_;
+  std::shared_ptr<IInputSession> session_;
   std::optional<CommitReview> review_;
   bool captureReview_ = false;
   std::optional<PhraseLookup> lookup_;

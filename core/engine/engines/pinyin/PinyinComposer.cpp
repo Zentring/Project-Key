@@ -701,7 +701,7 @@ std::string PinyinComposer::text() const {
 
 // MARK: Decoding (Syllable DAG -> Word Lattice -> Shared LatticeDecoder)
 
-PinyinComposer::WalkSnapshot PinyinComposer::buildWalkSnapshot(bool forRefine) const {
+PinyinComposer::WalkSnapshot PinyinComposer::buildWalkSnapshot(bool forRefine, bool allowRawFallback) const {
   WalkSnapshot snap;
   snap.pendingStart = atoms_.size();
   snap.pendingEnd = atoms_.size();
@@ -835,6 +835,33 @@ PinyinComposer::WalkSnapshot PinyinComposer::buildWalkSnapshot(bool forRefine) c
     for (size_t localPos = 0; localPos < runKeys.size(); localPos++) {
       auto harvested = index->harvestFrom(run.dag, localPos, runKeys.size(), fuzzy_, kMaxWalkWordsPerSpan,
                                           *lm_, userChoices_.get());
+      if (allowRawFallback && harvested.empty()) {
+        // Mid-word Delete/Backspace can leave an unparseable prefix atom (e.g. "ihao").
+        // Only used when normal lattice decoding finds no path, so valid Pinyin is untouched.
+        size_t aStart = runStart + localPos;
+        size_t aEnd = aStart + 1;
+        size_t ls = toLat(aStart);
+        std::string rawChar(1, runKeys[localPos]);
+        LatticeNode ln;
+        ln.start = ls;
+        ln.length = 1;
+        ln.unitCount = 1;
+        ln.reading = "_raw";
+        ln.punctuation = true;
+        ln.unigramsOwned.emplace_back(rawChar, -1e4, rawChar);
+        lattice.nodes.push_back(std::move(ln));
+
+        SpanMeta meta;
+        meta.atomStart = aStart;
+        meta.atomEnd = aEnd;
+        meta.reading = "_raw";
+        meta.sylEnds = {aEnd};
+        meta.letters = {rawChar};
+        meta.isSpecial = true;
+        snap.metaKeyToIdx[metaKey(ls, 1, "_raw")] = snap.metaTable.size();
+        snap.metaTable.push_back(std::move(meta));
+        continue;
+      }
       for (HarvestedSpan& span : harvested) {
         size_t aStart = runStart + span.from;
         size_t aEnd = runStart + span.to;
@@ -979,12 +1006,18 @@ void PinyinComposer::walk() {
 
   if (atoms_.empty()) return decoder_.forgetRefined();
 
-  WalkSnapshot snap = buildWalkSnapshot(/*forRefine=*/false);
+  WalkSnapshot snap = buildWalkSnapshot(/*forRefine=*/false, /*allowRawFallback=*/false);
   pendingRaw_ = snap.pendingRaw;
   if (snap.lattice.length == 0) return decoder_.forgetRefined();
 
-  runs_ = std::move(snap.runs);
   DecodeResult res = decoder_.decode(snap.lattice);
+  if (res.segments.empty()) {
+    snap = buildWalkSnapshot(/*forRefine=*/false, /*allowRawFallback=*/true);
+    pendingRaw_ = snap.pendingRaw;
+    if (snap.lattice.length == 0) return decoder_.forgetRefined();
+    res = decoder_.decode(snap.lattice);
+  }
+  runs_ = std::move(snap.runs);
   applyDecodeResult(std::move(res), snap);
 }
 
@@ -1690,7 +1723,7 @@ PinyinComposer::PreeditView PinyinComposer::formatPreedit(bool shuangpinKeys,
         starts[segment.start + i] = perSyllable ? start + static_cast<uint32_t>(i) : start;
         ends[segment.start + i] = perSyllable ? start + static_cast<uint32_t>(i) + 1 : static_cast<uint32_t>(text.size());
       }
-      view.learning += segment.macro ? " " : segment.text;
+      view.learning += (segment.macro || segment.reading == "_raw") ? " " : segment.text;
       if (cursor_ >= segment.start + segment.length || (segment.macro && cursor_ > segment.start)) {
         learnCaret = view.learning.size();
       } else if (cursor_ > segment.start) {

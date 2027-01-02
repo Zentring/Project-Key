@@ -235,7 +235,7 @@ class PinyinComposer final : public IComposer {
                        size_t candAtomStart, size_t candAtomEnd, const std::string& text,
                        const std::string& canonicalReading, const std::string& tonedReading,
                        const std::vector<size_t>& sylEnds, bool isSpecial, bool isMacro);
-  WalkSnapshot buildWalkSnapshot(bool forRefine) const;
+  WalkSnapshot buildWalkSnapshot(bool forRefine, bool allowRawFallback = false) const;
   void applyDecodeResult(DecodeResult res, const WalkSnapshot& snap);
   void walk();
 

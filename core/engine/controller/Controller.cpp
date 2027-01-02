@@ -63,13 +63,13 @@ void Controller::ensureSession() {
     SessionHost& host = *this;
     switch (target) {
       case SessionKind::kJapanese:
-        session_ = std::make_unique<JapaneseSession>(host);
+        session_ = std::make_shared<JapaneseSession>(host);
         break;
       case SessionKind::kPinyin:
-        session_ = std::make_unique<PinyinSession>(host);
+        session_ = std::make_shared<PinyinSession>(host);
         break;
       default:
-        session_ = std::make_unique<ZhuyinSession>(host);
+        session_ = std::make_shared<ZhuyinSession>(host);
         break;
     }
   } else {
@@ -140,9 +140,11 @@ const std::vector<std::string>& Controller::candidates() const {
 void Controller::choose(int index) {
   if (!cangjieKeys_.empty()) {
     if (index >= 0 && index < static_cast<int>(cangjiePager_.candidates.size())) pickCangjie(index);
+    flushDictation();
     return;
   }
-  if (session_) session_->choose(index);
+  if (auto active = session_) active->choose(index);
+  flushDictation();
 }
 
 void Controller::chooseAndCommit(int index) {
@@ -150,15 +152,18 @@ void Controller::chooseAndCommit(int index) {
     choose(index);
     return;
   }
-  if (session_) session_->chooseAndCommit(index);
+  if (auto active = session_) active->chooseAndCommit(index);
+  flushDictation();
 }
 
 void Controller::clickCandidate(int row, int index) {
   if (!cangjieKeys_.empty()) {
     if (auto at = cangjiePager_.hitIndex(row, index)) pickCangjie(*at);
+    flushDictation();
     return;
   }
-  if (session_) session_->clickCandidate(row, index);
+  if (auto active = session_) active->clickCandidate(row, index);
+  flushDictation();
 }
 
 void Controller::toggleGrid() {
@@ -349,15 +354,14 @@ void Controller::commit(std::string_view suffix, bool recoverEnglish) {
   endLookup();
   endCangjie(/*send=*/true);
   const bool hadCodePoint = codePoint_.has_value();
+  const bool hadSymbolKeyboard = symbolKeyboard_.has_value();
   codePoint_.reset();
   symbolKeyboard_.reset();
-  if (session_ && session_->isComposing()) {
-    session_->commit(suffix, recoverEnglish);
+  if (auto active = session_; active && active->isComposing()) {
+    active->commit(suffix, recoverEnglish);
   } else {
-    if (hadCodePoint) {
-      client_.setComposition(Composition{});
-      hidePanel();
-    }
+    if (hadCodePoint) client_.setComposition(Composition{});
+    if (hadCodePoint || hadSymbolKeyboard) hidePanel();
     if (!suffix.empty()) insertText(std::string(suffix));
   }
   flushDictation();
@@ -481,14 +485,15 @@ void Controller::showCodePointInput() {
     composition.sentence = token;
   } else {
     std::string sentence;
-    session_->composePreviewForCodePoint(composition, sentence);
+    uint32_t sentenceCaret = 0;
+    session_->composePreviewForCodePoint(composition, sentence, sentenceCaret);
     composition.replaceBefore = takeReplacing();
     const size_t insertAt = Utf8Bytes(composition.text, composition.caret);
     composition.text.insert(insertAt, token);
     composition.caret += tokenUnits;
     composition.typed = composition.text;
     composition.typedCaret = composition.caret;
-    const size_t sentenceAt = Utf8Bytes(sentence, std::min<uint32_t>(Utf16Length(sentence), composition.caret - tokenUnits));
+    const size_t sentenceAt = Utf8Bytes(sentence, std::min<uint32_t>(Utf16Length(sentence), sentenceCaret));
     sentence.insert(sentenceAt, token);
     composition.sentence = sentence;
     inputWindowSpelling = std::move(sentence);
@@ -1043,9 +1048,10 @@ bool Controller::handleKeyEvent(const KeyEvent& original) {
     }
     return handled;
   }
-  if (event.key == Key::kTab && !event.shift && session_->expandCompositionSnippet()) return true;
+  auto active = session_;
+  if (event.key == Key::kTab && !event.shift && active && active->expandCompositionSnippet()) return true;
 
-  bool handled = session_->handleKey(event, original);
+  bool handled = active && active->handleKey(event, original);
   if (!handled) {
     recentText_.clear();
     rememberTypedKey(event);
