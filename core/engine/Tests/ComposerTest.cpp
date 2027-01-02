@@ -24,6 +24,7 @@
 #include "model/Big5.h"
 #include "model/InputMacro.h"
 #include "engines/zhuyin/ZhuyinComposer.h"
+#include "engines/pinyin/PinyinComposer.h"
 
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -3178,6 +3179,92 @@ int main(int argc, char** argv) {
     assert(zh.prefixTextForKeys("ji3su3") == std::optional<std::string>("我你"));
     personal->learn("測試");
     assert(!zh.prefixTextForKeys("ji3su3").has_value());
+  }
+
+  // Native PinyinComposer APIs: atom-level cursor editing, progressive candidates,
+  // 以詞定字 (chooseEdgeChar), and background refineJob().
+  {
+    auto makeNativePinyin = [&](bool abbreviated = true) {
+      return ProjectKey::PinyinComposer(lm, nullptr, nullptr,
+                                        Composer::kContextWeight, Composer::kTrigramWeight,
+                                        nullptr, Composer::kCharWeight, nullptr,
+                                        abbreviated, /*fuzzy=*/false, ProjectKey::Romanization::kHanyu);
+    };
+    auto typePy = [](ProjectKey::PinyinComposer& py, const std::string& keys) {
+      for (char k : keys) assert(py.typeReadingKey(k) == ProjectKey::IComposer::KeyResult::kHandled);
+    };
+    // Letter-level cursor typo fix: niho -> moveAtomCursor(-1) -> type 'a' -> nihao -> 你好.
+    {
+      auto py = makeNativePinyin();
+      typePy(py, "niho");
+      assert(py.atomCursor() == 4 && py.atomCount() == 4);
+      assert(py.moveAtomCursor(-1) && py.atomCursor() == 3);
+      assert(py.typeReadingKey('a') == ProjectKey::IComposer::KeyResult::kHandled);
+      assert(py.text() == "你好" && py.atomCursor() == 4 && py.atomCount() == 5);
+      auto pre = py.formatPreedit(/*shuangpinKeys=*/false);
+      assert(pre.text == "ni hao" && pre.caret == 5);
+      assert(py.deleteForwardAtom() && py.atomCount() == 4);
+    }
+    // Progressive candidates: Candidate 0 = full decoded sentence over >= 2 unlocked segments, never Zhuyin.
+    {
+      auto py = makeNativePinyin();
+      typePy(py, "womendouhenhao");
+      auto prog = py.progressiveCandidates();
+      assert(!prog.empty());
+      assert(prog[0].kind == ProjectKey::PinyinComposer::PinyinCandidate::Kind::kFullSentence);
+      assert(prog[0].text == py.text());
+      for (const auto& c : prog) {
+        for (uint32_t cp : ProjectKey::CharModel::CodePoints(c.text)) {
+          assert(!(cp >= 0x3105 && cp <= 0x312F));
+        }
+      }
+      assert(prog.size() >= 2 && prog[1].kind != ProjectKey::PinyinComposer::PinyinCandidate::Kind::kFullSentence);
+      assert(py.chooseProgressive(prog[1]));
+      assert(py.hasUnlockedSegments());
+      auto rest = py.progressiveCandidates();
+      assert(!rest.empty() && py.chooseProgressive(rest[0]));
+      assert(!py.hasUnlockedSegments());
+    }
+    // 以詞定字 (chooseEdgeChar): first char '[' and last char ']' from multi-char candidate, undoable.
+    {
+      auto py = makeNativePinyin();
+      typePy(py, "nihao");
+      auto prog = py.progressiveCandidates();
+      assert(!prog.empty() && prog[0].text == "你好");
+      assert(py.chooseEdgeChar(prog[0], /*last=*/false) && py.text() == "你" && !py.hasUnlockedSegments());
+      assert(py.undoChoice().has_value() && py.text() == "你好" && py.hasUnlockedSegments());
+      prog = py.progressiveCandidates();
+      assert(py.chooseEdgeChar(prog[0], /*last=*/true) && py.text() == "好" && !py.hasUnlockedSegments());
+    }
+    // Background refineJob(): applies reranked sentence when revision matches, drops when stale.
+    {
+      std::string sentPath = (TestRoot() / "pinyin_sentence.bin").string();
+      WriteSentenceModel(sentPath, {"候", "選", "字", "自"}, "自");
+      auto pySentence = std::make_shared<ProjectKey::SentenceModel>();
+      assert(pySentence->load(sentPath));
+      auto py = makeNativePinyin();
+      py.setSentenceModel(pySentence);
+      py.setDeferredRerank(true);
+      typePy(py, "houxuanzi");
+      assert(py.refinePending());
+      auto job = py.refineJob();
+      assert(job);
+      ProjectKey::CancelToken cancel;
+      auto apply = job(cancel);
+      assert(apply);
+      assert(apply());
+      assert(!py.refinePending());
+      assert(py.text() == "候選自");
+      py.clear();
+      typePy(py, "houxuanzi");
+      assert(py.refinePending());
+      job = py.refineJob();
+      assert(job);
+      apply = job(cancel);
+      assert(apply);
+      typePy(py, "a");
+      assert(!apply());
+    }
   }
 
   std::printf("ComposerTest passed\n");

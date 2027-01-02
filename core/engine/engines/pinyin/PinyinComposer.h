@@ -69,12 +69,14 @@ class PinyinComposer final : public IComposer {
   void setPKBPEModel(std::shared_ptr<const PKBPEModel> pkbpe) override;
   void setShanjieLm(std::shared_ptr<const ShanjieLm> shanjieLm) override;
   void setDeferredRerank(bool deferred) override { decoder_.setDeferredRerank(deferred); }
+  void setRerankOpen(bool rerankOpen) override { rerankOpen_ = rerankOpen; }
   void setOpenWord(bool openWord) override { openWord_ = openWord; }
-  bool refinePending() const override { return decoder_.refinePending(); }
+  bool refinePending() const override { return decoder_.refinePending() && !refined_; }
   bool refine() override;
+  RefineJob refineJob() override;
   void setUserChoices(std::shared_ptr<UserChoices> userChoices) override;
   bool forgetLearnedWord(const Segment& segment, const std::string& value, bool fromEnd = false) override;
-  void setProfile(Profile profile) override { decoder_.setProfile(profile); }
+  void setProfile(Profile profile) override;
 
   const std::vector<Segment>& segments() const override { return segments_; }
   std::string pendingReading() const override { return pendingRaw_; }
@@ -94,9 +96,55 @@ class PinyinComposer final : public IComposer {
   void reloadWords() override;
   bool choose(const Segment& segment, const std::string& value, bool fromEnd = false) override;
 
-  // Returns display syllable letters for `word` at `segment` (used by Controller::spell when
-  // highlighting an alternative candidate with a different syllable cut, e.g. 辦公室 vs 幫手).
+  // Returns display syllable letters for `word` at `segment` (used when highlighting
+  // an alternative candidate with a different syllable cut, e.g. 辦公室 vs 幫手).
   std::vector<std::string> candidateSpelling(const Segment& segment, const std::string& word, bool fromEnd = false) const;
+
+  // Native Pinyin APIs (used directly by PinyinSession without Zhuyin's IComposer constraints).
+  Romanization romanization() const { return romanization_; }
+  size_t atomCursor() const { return atomCursor_; }
+  size_t atomCount() const { return atoms_.size(); }
+  bool isAtEnd() const { return atomCursor_ == atoms_.size(); }
+  bool moveAtomCursor(int delta);
+  void setAtomCursor(size_t pos);
+  bool deleteForwardAtom();
+  bool hasLocks() const { return !locks_.empty(); }
+  std::string rawAtomKeys() const;
+
+  struct PinyinCandidate {
+    enum class Kind { kFullSentence, kPhrase, kAltSplit, kSingleChar, kSpecial, kMacro };
+    Kind kind = Kind::kPhrase;
+    size_t atomStart = 0;
+    size_t atomEnd = 0;
+    std::string text;
+    std::string canonicalReading;
+    std::string tonedReading;
+    std::vector<std::string> syllableLetters;
+    std::vector<size_t> syllableEnds;
+    bool isFuzzy = false;
+  };
+
+  size_t firstUnlockedSegment() const;
+  bool hasUnlockedSegments() const;
+  std::vector<PinyinCandidate> progressiveCandidates(size_t targetStartSyl = SIZE_MAX, bool fromEnd = false) const;
+  bool chooseProgressive(const PinyinCandidate& cand);
+  // 以詞定字: takes the first (`last=false`, '[') or last (`last=true`, ']') character of a multi-char candidate
+  // and locks its atom range with that single character.
+  bool chooseEdgeChar(const PinyinCandidate& cand, bool last);
+
+  struct PreeditView {
+    std::string text;
+    uint32_t caret = 0;
+    uint32_t activeStart = 0;
+    uint32_t activeLength = 0;
+    std::string learning;
+  };
+  PreeditView formatPreedit(bool shuangpinKeys,
+                            const std::vector<std::string>* activeCandSpelling = nullptr,
+                            size_t activeSegStart = SIZE_MAX,
+                            size_t activeSegEnd = SIZE_MAX,
+                            size_t selectFromSyl = SIZE_MAX,
+                            size_t selectToSyl = SIZE_MAX) const;
 
  private:
   struct Atom {
@@ -150,6 +198,30 @@ class PinyinComposer final : public IComposer {
     std::vector<HarvestedSpan> spans;
   };
 
+  struct SpanMeta {
+    size_t atomStart = 0;
+    size_t atomEnd = 0;
+    std::string reading;
+    std::vector<std::string> letters;
+    std::vector<size_t> sylEnds;
+    bool isSpecial = false;
+    bool isChosen = false;
+  };
+
+  struct WalkSnapshot {
+    Lattice lattice;
+    std::vector<SpanMeta> metaTable;
+    std::unordered_map<std::string, size_t> metaKeyToIdx;
+    std::vector<RunInfo> runs;
+    size_t pendingStart = 0;
+    size_t pendingEnd = 0;
+    std::string pendingRaw;
+    size_t toAtom(size_t latPos) const {
+      const size_t pendingLen = pendingEnd - pendingStart;
+      return latPos >= pendingStart ? latPos + pendingLen : latPos;
+    }
+  };
+
   bool isLockedAtom(size_t atomPos) const;
   const Lock* lockContaining(size_t atomPos) const;
   const Lock* lockEndingAt(size_t atomPos) const;
@@ -159,6 +231,12 @@ class PinyinComposer final : public IComposer {
   bool canParseRun(std::string_view runKeys, size_t localCursor, size_t* pendingStartOut = nullptr) const;
   std::string openKeySlice() const;
   std::vector<CandidateInfo> gatherCandidates(const Segment& segment, bool fromEnd) const;
+  bool applyLockChoice(size_t segStartSyl, size_t segAtomStart, size_t segAtomEnd, const std::string& displaced,
+                       size_t candAtomStart, size_t candAtomEnd, const std::string& text,
+                       const std::string& canonicalReading, const std::string& tonedReading,
+                       const std::vector<size_t>& sylEnds, bool isSpecial, bool isMacro);
+  WalkSnapshot buildWalkSnapshot(bool forRefine) const;
+  void applyDecodeResult(DecodeResult res, const WalkSnapshot& snap);
   void walk();
 
   std::shared_ptr<Lexicon> lm_;
@@ -169,12 +247,16 @@ class PinyinComposer final : public IComposer {
   std::shared_ptr<const SentenceModel> sentences_;
   std::shared_ptr<const SentenceModel> bidirectional_;
   LatticeDecoder decoder_;
+  std::shared_ptr<LatticeDecoder> refiner_;
 
   bool abbreviated_;
   bool fuzzy_;
   Romanization romanization_;
   bool openWord_ = false;
+  bool rerankOpen_ = false;
   bool refining_ = false;
+  bool refined_ = false;
+  uint64_t revision_ = 0;
   bool keepMemo_ = false;
 
   // Source of truth: raw key/special atoms + confirmed letter-range locks.
