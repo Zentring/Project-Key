@@ -48,7 +48,8 @@ int Settings::DefaultValue(Setting setting) {
     case Setting::kStatsLegends:
     case Setting::kTypingStats:
     case Setting::kCompositionLimit:
-    case Setting::kDigitPicks:
+    case Setting::kPinyinPreeditStyle:
+    case Setting::kPinyinCommaPeriodPaging:
     case Setting::kJuche:
     case Setting::kEnglishPhraseFirst:
     case Setting::kAddWordCursor:
@@ -185,6 +186,10 @@ const char* Settings::Name(Setting setting) {
     case Setting::kJapaneseTraditional: return "JapaneseTraditional";
     case Setting::kZhuyinKeys: return "ZhuyinKeys";
     case Setting::kSelectionModel: return "SelectionModel";
+    case Setting::kPinyinAbbreviated: return "PinyinAbbreviated";
+    case Setting::kPinyinPreeditStyle: return "PinyinPreeditStyle";
+    case Setting::kPinyinCommaPeriodPaging: return "PinyinCommaPeriodPaging";
+    case Setting::kPinyinBracketFirstLast: return "PinyinBracketFirstLast";
     case Setting::kCount: break;
   }
   return "";

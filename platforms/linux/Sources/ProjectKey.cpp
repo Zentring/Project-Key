@@ -212,6 +212,13 @@ FCITX_CONFIGURATION(
     fcitx::Option<int, fcitx::IntConstrain> switchLife{
         this, "SwitchLife", "單鍵敲擊提醒", Settings::DefaultValue(Setting::kSwitchLife), fcitx::IntConstrain(0)};
     fcitx::Option<bool> digitPicks{this, "DigitPicks", "拼音數字鍵選字", DefaultFlag(Setting::kDigitPicks)};
+    fcitx::Option<bool> pinyinAbbreviated{this, "PinyinAbbreviated", "拼音簡拼", DefaultFlag(Setting::kPinyinAbbreviated)};
+    fcitx::Option<int, fcitx::IntConstrain> pinyinPreeditStyle{
+        this, "PinyinPreeditStyle", "拼音組字樣式", Settings::DefaultValue(Setting::kPinyinPreeditStyle), fcitx::IntConstrain(0, 1)};
+    fcitx::Option<bool> pinyinCommaPeriodPaging{
+        this, "PinyinCommaPeriodPaging", "拼音逗號句號翻頁", DefaultFlag(Setting::kPinyinCommaPeriodPaging)};
+    fcitx::Option<bool> pinyinBracketFirstLast{
+        this, "PinyinBracketFirstLast", "拼音以詞定字", DefaultFlag(Setting::kPinyinBracketFirstLast)};
     fcitx::Option<bool> juche{this, "Juche", "主體紀元", DefaultFlag(Setting::kJuche)};
     fcitx::Option<bool> englishPhraseFirst{this, "EnglishPhraseFirst", "整段英文優先", DefaultFlag(Setting::kEnglishPhraseFirst)};
     fcitx::Option<bool> tabSwitchesMode{this, "TabSwitchesMode", "轉換後切換語言", DefaultFlag(Setting::kTabSwitchesMode)};
@@ -340,6 +347,10 @@ class ConfigSettings : public Settings {
       case Setting::kTypingStats: return *config_.typingStats;
       case Setting::kSwitchLife: return *config_.switchLife;
       case Setting::kDigitPicks: return *config_.digitPicks;
+      case Setting::kPinyinAbbreviated: return *config_.pinyinAbbreviated;
+      case Setting::kPinyinPreeditStyle: return *config_.pinyinPreeditStyle;
+      case Setting::kPinyinCommaPeriodPaging: return *config_.pinyinCommaPeriodPaging;
+      case Setting::kPinyinBracketFirstLast: return *config_.pinyinBracketFirstLast;
       case Setting::kJuche: return *config_.juche;
       case Setting::kEnglishPhraseFirst: return *config_.englishPhraseFirst;
       case Setting::kTabSwitchesMode: return *config_.tabSwitchesMode;

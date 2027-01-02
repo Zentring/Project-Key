@@ -119,6 +119,10 @@ enum class Setting {
   kCangjie,             // 倉頡: 0 off; 1 倉頡 (five letters at most), 2 速成 (two): Shift switches to 倉 as it does to 日, and in it
                          // the letters a to z type roots (CangjieTable) that the candidates' characters are spelled by
   kSelectionModel,      // 選字模型來源 (ThirdPartyModels::SelectionModel): 0 Project Key 內建, 1 善解輸入法（BopoMola）
+  kPinyinAbbreviated,   // 拼音簡拼: independent of Zhuyin's kAbbreviated; on by default so initials (nh -> 你好) work out of the box
+  kPinyinPreeditStyle,  // 拼音組字樣式: 0 內嵌分詞拼音（搜狗/Rime/Fcitx5 風格）; 1 內嵌預測漢字 + 頂部拼音列（微軟/macOS 風格）
+  kPinyinCommaPeriodPaging,  // 拼音逗號句號翻頁: 0 使用 -/= 翻頁、,/. 送出標點; 1 啟用 ,/. 翻頁
+  kPinyinBracketFirstLast,   // 拼音以詞定字: 組字時 [ 選當前多字候選首字、] 選尾字（非組字時仍輸入 「/」）
   kCount,               // not a setting: how many there are, for a platform that registers every default
 };
 
