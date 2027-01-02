@@ -614,7 +614,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 可自由替換或刪除；未提供時改用基礎排序。
 
-僅包含詞雙連／三連統計（`bigram.bin`，約 2.67 億字多領域語料 `min_count=4`）、字元三元組統計（`chars.bin`）與三組 Group-32 對稱 4 位元整數量化神經語言模型：`sentence.bin`（16 層、12 頭、寬度 768，約 1.20 億參數，字元級單向 GPT-2 `PKSM0003`）、`bidir.bin`（24 層、12 頭、寬度 768，約 1.77 億參數，注音條件雙向遮罩模型 `PKBM0003`，由 `google-bert/bert-base-chinese` 裁切至 8,726 字詞表並經 Llama-Pro 擴展至 24 層）與 `pkbpe.bin`（20 層、GQA 12Q/4KV、寬度 768、SwiGLU FFN 2048、32,768 繁體中文 BPE 子詞表，含雙頭判別式獎勵投影層共約 1.51 億參數，雙頭子詞因果暨獎勵重排模型 `PKBP0002`），**不含任何原始訓練文本**。
+僅包含詞雙連／三連統計（`bigram.bin`，約 2.67 億字多領域語料 `min_count=4`）、字元三元組統計（`chars.bin`）與三組 Group-32 對稱 4 位元整數量化神經語言模型：`sentence.bin`（16 層、12 頭、寬度 768，約 1.20 億參數，字元級單向 GPT-2 `PKSM0003`）、`bidir.bin`（24 層、12 頭、寬度 768，約 1.77 億參數，注音條件雙向遮罩模型 `PKBM0003`，由 `google-bert/bert-base-chinese` 裁切至 8,726 字詞表並經 Llama-Pro 擴展至 24 層）與 `pkbpe.bin`（24 層、GQA 12Q/4KV、寬度 768、SwiGLU FFN 2048、32,768 繁體中文 BPE 子詞表，含雙頭判別式獎勵投影層共約 1.77 億參數，雙頭子詞因果暨獎勵重排模型 `PKBP0002`），**不含任何原始訓練文本**。
 
 訓練語料來自臺灣繁體中文多源混合語料：`chars.bin` 使用下表無額外標註之基礎語料（約 **1.64 億字**）；`bigram.bin`（約 **2.67 億字**）與三組神經整句模型（`sentence.bin`、`bidir.bin`、`pkbpe.bin`）另納入標示「`bigram.bin`、三組神經模型」之擴充多領域語料；標示「僅三組神經模型」者只用於神經模型，所有語料皆與評測集完成折疊 6-gram 零重疊去污：
 
@@ -639,7 +639,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | **例句語料**（僅三組神經模型） | Tatoeba 繁體中文華語例句（`cmn_sentences` 匯出檔） | <https://tatoeba.org> | `CC-BY-2.0-FR` | Tatoeba 貢獻者；日常例句 |
 | **程式產生**（僅三組神經模型） | [`tools/lm-trainer/colloquial.py`](tools/lm-trainer/colloquial.py) 寫出的句子 | 本專案 | `LicenseRef-MITNC-1.0` | 的／得／地、在／再等功能詞的口語句型 |
 | **Hugging Face 模型（蒸餾、分詞表與評分）**（僅三組神經模型） | `google/gemma-4-E2B`、`google/gemma-4-E4B`、`google/gemma-4-31B`（Gemma 4，Google DeepMind） | <https://huggingface.co/google/gemma-4-E2B>、<https://huggingface.co/google/gemma-4-E4B>、<https://huggingface.co/google/gemma-4-31B> | `Apache-2.0`（依模型說明，<https://ai.google.dev/gemma/docs/gemma_4_license>） | 僅用於上述去污語料之機率分布蒸餾與候選句評分（`gemma-4-E2B` 僅用於 `pkbpe.bin`，其 32,768 繁體中文 BPE 子詞表亦裁切自 Gemma 4 分詞器）；未使用其生成文本訓練，模型本身不隨附 |
-| **Hugging Face 模型（評分）**（僅 `bidir.bin`） | `MediaTek-Research/Breeze-7B-Base-v1_0`（聯發創新基地） | <https://huggingface.co/MediaTek-Research/Breeze-7B-Base-v1_0> | `Apache-2.0` | 只為 `bidir.bin` 清單蒸餾之候選句評分；未使用其寫出的文字訓練，模型本身不隨附 |
+| **Hugging Face 模型（評分）**（僅 `bidir.bin`、`pkbpe.bin`） | `MediaTek-Research/Breeze-7B-Base-v1_0`（聯發創新基地） | <https://huggingface.co/MediaTek-Research/Breeze-7B-Base-v1_0> | `Apache-2.0` | 只為 `bidir.bin` 與 `pkbpe.bin` 清單蒸餾之候選句評分；未使用其寫出的文字訓練，模型本身不隨附 |
+| **Hugging Face 模型（評分）**（僅 `pkbpe.bin`） | `mistralai/Ministral-3-3B-Base-2512`（Mistral AI） | <https://huggingface.co/mistralai/Ministral-3-3B-Base-2512> | `Apache-2.0` | 只為 `pkbpe.bin` 清單蒸餾之候選句評分；未使用其寫出的文字訓練，模型本身不隨附 |
 | **Hugging Face 模型（評分）**（僅 `bidir.bin`） | `yentinglin/Taiwan-LLM-7B-v2.1-base` | <https://huggingface.co/yentinglin/Taiwan-LLM-7B-v2.1-base> | `Apache-2.0` | 只為 `bidir.bin` 清單蒸餾之候選句評分；未使用其寫出的文字訓練，模型本身不隨附 |
 | **Hugging Face 模型（起始權重）**（僅 `bidir.bin`） | `google-bert/bert-base-chinese` | <https://huggingface.co/google-bert/bert-base-chinese> | `Apache-2.0` | 作為 `bidir.bin` 起始權重，裁切至 Project Key 8,726 字詞表後經 Llama-Pro 擴展至 24 層，以臺灣繁體中文語料微調與 INT4 量化感知訓練 |
 

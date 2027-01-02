@@ -97,6 +97,7 @@ class ZhuyinSession final : public IInputSession {
     bool personal = true;
     bool abbreviated = false;
     bool omitTones = false;
+    bool requireTone = false;
     bool fuzzy = false;
     bool rememberChoices = false;
     bool openWord = false;

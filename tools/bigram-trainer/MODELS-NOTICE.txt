@@ -171,22 +171,27 @@ bidir.bin
 
 pkbpe.bin
   Dual-head subword causal language model and discriminative sequence/token
-  reward reranker weights (20 layers, 12 query heads / 4 KV heads with GQA,
+  reward reranker weights (24 layers, 12 query heads / 4 KV heads with GQA,
   width 768, SwiGLU FFN 2048, RoPE, context 512, 32,768 Traditional Chinese BPE
   vocabulary pruned from Gemma 4's tokenizer [google/gemma-4-E2B /
-  google/gemma-4-E4B, Apache License 2.0, see Apache-2.0.txt], ~151M parameters
+  google/gemma-4-E4B, Apache License 2.0, see Apache-2.0.txt], ~177M parameters
   including the dual-head discriminative reward projection, stored as Group-32
   symmetric 4-bit integers with FP16 scales and row-wise INT8 embeddings in
   PKBP0002 format). Trained on the same strictly 6-gram folded-decontaminated
   Taiwan Traditional Chinese corpus with subword logit and sequence distillation
-  from Apache-2.0 Gemma 4 teachers (google/gemma-4-E2B,
+  from Apache-2.0 teachers — Gemma 4 (google/gemma-4-E2B,
   https://huggingface.co/google/gemma-4-E2B; google/gemma-4-E4B,
   https://huggingface.co/google/gemma-4-E4B; and google/gemma-4-31B,
   https://huggingface.co/google/gemma-4-31B, by Google DeepMind, Apache License
-  2.0), followed by on-policy listwise dual-head reranking with Group-32 Q4 /
-  INT8-embed quantization-aware training (QAT) and WiSE-FT weight averaging.
-  Teachers only provided probabilities/scores on the corpus above: no text they
-  wrote was trained on, and no teacher model is included.
+  2.0), Breeze-7B-Base-v1_0 (MediaTek-Research/Breeze-7B-Base-v1_0,
+  https://huggingface.co/MediaTek-Research/Breeze-7B-Base-v1_0, by MediaTek
+  Research, Apache License 2.0), and Ministral-3-3B-Base-2512
+  (mistralai/Ministral-3-3B-Base-2512,
+  https://huggingface.co/mistralai/Ministral-3-3B-Base-2512, by Mistral AI,
+  Apache License 2.0) — followed by on-policy listwise dual-head reranking with
+  Group-32 Q4 / INT8-embed quantization-aware training (QAT) and WiSE-FT weight
+  averaging. Teachers only provided probabilities/scores on the corpus above: no
+  text they wrote was trained on, and no teacher model is included.
   No source text is included. This file is licensed under CC BY-SA 4.0; the
   upstream Apache License 2.0 text is included in Apache-2.0.txt.
 
@@ -369,19 +374,23 @@ bidir.bin
   Apache-2.0.txt。
 
 pkbpe.bin
-  雙頭子詞因果語言模型暨判別式整句／詞元獎勵重排權重（20 層、GQA 12 查詢頭／
+  雙頭子詞因果語言模型暨判別式整句／詞元獎勵重排權重（24 層、GQA 12 查詢頭／
   4 KV 頭、寬度 768、SwiGLU FFN 2048、RoPE、上下文 512、自 Gemma 4 分詞器
   [google/gemma-4-E2B／google/gemma-4-E4B，Apache License 2.0，條文見
   Apache-2.0.txt] 裁切之 32,768 繁體中文 BPE 子詞表，含雙頭判別式獎勵投影層
-  共約 1.51 億參數，以 Group-32 對稱 4 位元整數搭配 FP16 縮放係數及逐列 INT8
+  共約 1.77 億參數，以 Group-32 對稱 4 位元整數搭配 FP16 縮放係數及逐列 INT8
   詞嵌入儲存為 PKBP0002 格式）。以上列完成折疊 6-gram 零重疊去污之臺灣繁體中文
-  語料訓練，結合 Apache License 2.0 之 Gemma 4 教師模型（google/gemma-4-E2B，
+  語料訓練，結合 Apache License 2.0 之教師模型——Gemma 4（google/gemma-4-E2B，
   https://huggingface.co/google/gemma-4-E2B；google/gemma-4-E4B，
   https://huggingface.co/google/gemma-4-E4B；google/gemma-4-31B，
-  https://huggingface.co/google/gemma-4-31B，Google DeepMind）進行子詞對數機率
-  與候選清單蒸餾，再以 Group-32 Q4／INT8 詞嵌入量化感知訓練（QAT）聯合微調雙頭
-  重排與 WiSE-FT 權重平均定版。教師模型僅提供上述語料之機率分布與候選評分，未使
-  用其生成文本訓練，亦不隨附模型本體。
+  https://huggingface.co/google/gemma-4-31B，Google DeepMind）、
+  Breeze-7B-Base-v1_0（MediaTek-Research/Breeze-7B-Base-v1_0，
+  https://huggingface.co/MediaTek-Research/Breeze-7B-Base-v1_0，聯發創新基地）與
+  Ministral-3-3B-Base-2512（mistralai/Ministral-3-3B-Base-2512，
+  https://huggingface.co/mistralai/Ministral-3-3B-Base-2512，Mistral AI）——進行
+  子詞對數機率與候選清單蒸餾，再以 Group-32 Q4／INT8 詞嵌入量化感知訓練（QAT）
+  聯合微調雙頭重排與 WiSE-FT 權重平均定版。教師模型僅提供上述語料之機率分布與候
+  選評分，未使用其生成文本訓練，亦不隨附模型本體。
   不含原文。這個檔案以 CC BY-SA 4.0 授權，上游 Apache License 2.0 條文見
   Apache-2.0.txt。
 

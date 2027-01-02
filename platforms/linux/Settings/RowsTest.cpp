@@ -277,7 +277,7 @@ int main() {
   config["TextSnippets"] = "True";
   assert(enabled("TextSnippetsInEnglish"));
   config.erase("TextSnippets");
-  assert(sections.at("BoBan") == "注音" && sections.at("OmitTones") == "注音");
+  assert(sections.at("BoBan") == "注音" && sections.at("OmitTones") == "注音" && sections.at("RequireTone") == "注音");
   assert(sections.at("DigitPicks") == "拼音與雙拼" && sections.at("ShuangpinKeys") == "拼音與雙拼");
   assert(pages.at("Japanese") == "日文" && pages.at("JapaneseTraditional") == "日文");
   assert(sections.at("KeyboardLayout") == "中文鍵盤" && sections.at("SimplifiedKeyboardLayout") == "中文鍵盤");
@@ -384,12 +384,19 @@ int main() {
   assert(enabled("ModePerApp"));
 
   config["OmitTones"] = "True";
+  assert(!enabled("RequireTone"));
   config["Abbreviated"] = "True";
-  assert(!enabled("OmitTones"));
+  assert(!enabled("OmitTones") && !enabled("RequireTone"));
   config["Abbreviated"] = "False";
-  assert(enabled("OmitTones") && config["OmitTones"] == "True");
+  assert(enabled("OmitTones") && config["OmitTones"] == "True" && !enabled("RequireTone"));
+  config["OmitTones"] = "False";
+  config["RequireTone"] = "True";
+  assert(enabled("RequireTone") && !enabled("OmitTones"));
+  config["OmitTones"] = "True";
+  assert(enabled("RequireTone") && enabled("OmitTones"));  // both on can still be turned off
+  config["RequireTone"] = "False";
   config["BoBan"] = "True";
-  for (auto key : {"CandidatePosition", "SpaceAction", "ReturnAction", "AddWordCursor", "OmitTones", "Abbreviated", "TypingCandidates",
+  for (auto key : {"CandidatePosition", "SpaceAction", "ReturnAction", "AddWordCursor", "OmitTones", "RequireTone", "Abbreviated", "TypingCandidates",
                    "KeypadPicks", "NextDoubtful"}) {
     assert(!enabled(key));
   }

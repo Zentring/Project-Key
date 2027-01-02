@@ -27,6 +27,7 @@ inline constexpr Term kTerms[] = {
     // Typing
     {"ㄅ半", {"傳統注音、舊注音、逐字", "传统注音、逐字", "classic、traditional zhuyin、character by character", "従来の注音、一文字ずつ"}},
     {"省略聲調", {"免聲調、不打聲調、無聲調", "免声调、不输声调、无声调", "toneless、without tones、skip tones", "声調なし"}},
+    {"必須輸入聲調", {"嚴格聲調、不自動成字、誤按覆蓋、聲調才成字", "严格声调、不自动成字、误按覆盖、声调才成字", "strict tones、no auto commit、overwrite、require tone", "厳格声調、自動変換しない、上書き"}},
     {"重選注音詞", {"再變換、改字、修正", "重新转换、改字、修改", "reconvert、correct、edit", "再変換、修正"}},
     {"音節上限", {"自動送出、長度", "自动上屏、长度", "auto commit、length、buffer", "自動確定、長さ"}},
     {"簡拼", {"首字母、聲母、縮寫", "首字母、声母、缩写", "abbreviation、first letter、shorthand", "頭文字、略語"}},

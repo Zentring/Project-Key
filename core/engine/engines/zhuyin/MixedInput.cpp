@@ -291,7 +291,7 @@ std::string ZhuyinComposer::decodeSyllableWord(const std::string& keys) const {
 // without English: ㄠㄧㄅ then ˇ is ㄅㄧㄠˇ. Empty for symbols in order, which make the usual syllable,
 // two in one place, or a key with more than one symbol.
 std::string ZhuyinComposer::reorderedReading(std::string_view symbols, char tone) const {
-  if (abbreviated_ || omitTones_ || symbols.size() < 2 || symbols.size() > 3 || (tone != ' ' && !isToneKey(tone))) return "";
+  if (abbreviated_ || omitTones_ || requireTone_ || symbols.size() < 2 || symbols.size() > 3 || (tone != ' ' && !isToneKey(tone))) return "";
   const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
   BopomofoSyllable joined;
   for (char key : symbols) {
@@ -357,7 +357,8 @@ std::vector<std::string> ZhuyinComposer::zhuyinFallbackCandidates(const std::str
   if (!fallback_) {
     fallback_ = std::make_unique<ZhuyinComposer>(lm_, bigram_, userModel_, LatticeDecoder::kContextWeight,
                                                  LatticeDecoder::kTrigramWeight, chars_, LatticeDecoder::kCharWeight,
-                                                 nullptr, abbreviated_, omitTones_, fuzzy_, reading_.keyboardLayout());
+                                                 nullptr, abbreviated_, omitTones_, fuzzy_, reading_.keyboardLayout(),
+                                                 requireTone_);
     fallback_->setScratch(true);
     if (decoder_.shanjieLm()) fallback_->setShanjieLm(decoder_.shanjieLm());
   }
@@ -513,23 +514,6 @@ void ZhuyinComposer::addZhuyinEdges(KeyRun& run) const {
   auto& [rawKeys, isDigit, isKept, runStart, N, hasCap, ending, edges, singleZhuyin, hasSingleZhuyin, reorderedAt, reorderedFirst, canStartRun, endsNumber] = run;
   const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
   std::vector<bool> endsToned(N + 1, false);
-  auto bufStartsSyllable = [&](const BopomofoReadingBuffer& buf, char key) {
-    BopomofoSyllable open = buf.syllable();
-    if (!abbreviated_ && !dictionary_->hasUnigrams(open.composedString() + kAnyTone)) return false;
-    BopomofoSyllable joined = layout->syllableFromKeySequence(layout->keySequenceFromSyllable(open) + key);
-    if (joined.hasToneMarker()) return false;
-    if (layout->keySequenceFromSyllable(joined) == layout->keySequenceFromSyllable(open) + key &&
-        dictionary_->hasUnigrams(joined.composedString() + kAnyTone)) {
-      return false;  // as startsSyllable
-    }
-    BopomofoSyllable typed = layout->syllableFromKeySequence(std::string(1, key));
-    auto lastPlace = [](const BopomofoSyllable& s) {
-      return s.hasVowel() ? 3 : s.hasMiddleVowel() ? 2 : s.hasConsonant() ? 1 : 0;
-    };
-    if (!abbreviated_ && !omitTones_ && lastPlace(typed) == lastPlace(open)) return false;
-    if (lastPlace(typed) <= lastPlace(open)) return true;
-    return !dictionary_->hasUnigrams(joined.composedString() + kAnyTone);
-  };
 
   for (size_t i = 0; i < N; i++) {
     if (rawKeys[i] == kSoftSpace) {
@@ -582,7 +566,7 @@ void ZhuyinComposer::addZhuyinEdges(KeyRun& run) const {
         break;
       }
       if (!buf.isValidKey(c)) break;
-      if (!buf.isEmpty() && bufStartsSyllable(buf, c)) break;
+      if (!buf.isEmpty() && startsSyllable(buf.syllable(), c)) break;
       BopomofoReadingBuffer prev = buf;
       bool tf = prev.isEmpty() && isToneKey(c);
       buf.combineKey(c);
@@ -661,7 +645,7 @@ void ZhuyinComposer::addZhuyinEdges(KeyRun& run) const {
     } else {
       reading = syl + kAnyTone;
       bool hasUni = dictionary_->hasUnigrams(reading);
-      if (pos < N && !hasUni) {
+      if (pos < N && (!hasUni || requireTone_)) {
         Edge skip;
         skip.from = i;
         skip.to = i + 1;
@@ -709,6 +693,7 @@ void ZhuyinComposer::addZhuyinEdges(KeyRun& run) const {
         continue;
       }
       if (!buf.isValidKey(c) || (buf.isEmpty() && isToneKey(c))) break;
+      if (requireTone_ && !buf.isEmpty() && startsSyllable(buf.syllable(), c)) break;
       BopomofoSyllable before = buf.syllable();
       buf.combineKey(c);
       toned = buf.hasToneMarker();

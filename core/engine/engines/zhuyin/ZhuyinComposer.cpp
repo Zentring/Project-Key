@@ -38,7 +38,7 @@ ZhuyinComposer::ZhuyinComposer(std::shared_ptr<Lexicon> lm, std::shared_ptr<cons
                                std::shared_ptr<const CharModel> chars, double charWeight,
                                std::shared_ptr<const PersonalModel> personal,
                                bool abbreviated, bool omitTones, bool fuzzy,
-                               const BopomofoKeyboardLayout* layout)
+                               const BopomofoKeyboardLayout* layout, bool requireTone)
     : GridComposer(lm, std::make_shared<ZhuyinModel>(lm, abbreviated, fuzzy),
                    bigram && bigram->isLoaded() ? bigram : nullptr, userModel, contextWeight, trigramWeight,
                    bigram && bigram->isLoaded() && chars && chars->isLoaded() ? chars : nullptr, charWeight,
@@ -51,6 +51,7 @@ ZhuyinComposer::ZhuyinComposer(std::shared_ptr<Lexicon> lm, std::shared_ptr<cons
       personal_(std::move(personal)),
       abbreviated_(abbreviated),
       omitTones_(omitTones),
+      requireTone_(requireTone),
       fuzzy_(fuzzy),
       reading_(layout) {}
 
@@ -65,7 +66,7 @@ IComposer::KeyResult ZhuyinComposer::completeWithFirstTone() { return dropStrayS
 // English may have taken its key (Q到).
 IComposer::KeyResult ZhuyinComposer::dropStraySymbol(KeyResult result) {
   const size_t cursor = grid_.cursor();
-  if (abbreviated_ || omitTones_ || result != KeyResult::kHandled || cursor < unbrokenFrom_ + 2 ||
+  if (abbreviated_ || omitTones_ || requireTone_ || result != KeyResult::kHandled || cursor < unbrokenFrom_ + 2 ||
       !reading_.isEmpty() || !pendingKeys_.empty() || meta_[cursor - 1].isMixed || grid_.readings()[cursor - 1][0] == '_') {
     return result;
   }
@@ -152,14 +153,27 @@ IComposer::KeyResult ZhuyinComposer::takeReadingKey(char key, bool singleSyllabl
   }
   if ((readingShown_ || !abbreviated_) && !reading_.isEmpty() && startsSyllable(key)) {
     if (singleSyllable) return KeyResult::kInvalid;
-    if (!readingShown_) showReading(/*ending=*/true);
-    if (readingShown_ && grid_.cursor() > 0) {
-      SlotMeta closed{pendingKeys_, false, pendingOverwritten_, false, false, {}};
-      closed.rawAlts = pendingAlts_;
-      meta_[grid_.cursor() - 1] = std::move(closed);
+    if (requireTone_) {
+      hideReading();
+      reading_.clear();
+      if (mixed) {
+        pendingOverwritten_ = true;
+      } else {
+        pendingKeys_.clear();
+        pendingAlts_.clear();
+        pendingOverwritten_ = false;
+        pendingSoftSpace_ = false;
+      }
+    } else {
+      if (!readingShown_) showReading(/*ending=*/true);
+      if (readingShown_ && grid_.cursor() > 0) {
+        SlotMeta closed{pendingKeys_, false, pendingOverwritten_, false, false, {}};
+        closed.rawAlts = pendingAlts_;
+        meta_[grid_.cursor() - 1] = std::move(closed);
+      }
+      shown = shown || readingShown_;
+      endReading();
     }
-    shown = shown || readingShown_;
-    endReading();
   }
   if (abbreviated_ && !singleSyllable && !mixed && isToneKey(key) && !reading_.isEmpty() && !reading_.hasToneMarkerOnly()) {
     rejoinAbbreviatedForTone(key);
@@ -573,7 +587,7 @@ IComposer::KeyResult ZhuyinComposer::insertPendingSyllable(const BopomofoReading
 }
 
 bool ZhuyinComposer::joinPrevious(const BopomofoSyllable& toned, const std::string& sylKeys, bool sylOverwritten) {
-  if (abbreviated_) return false;
+  if (abbreviated_ || requireTone_) return false;
   auto hasWord = [this](const std::string& reading) {
     for (const auto& unigram : dictionary_->getUnigrams(reading)) {
       if (unigram.value() != reading) return true;
@@ -620,10 +634,11 @@ bool ZhuyinComposer::joinPrevious(const BopomofoSyllable& toned, const std::stri
   return false;
 }
 
-bool ZhuyinComposer::startsSyllable(char key) const {
-  if (!abbreviated_ && !dictionary_->hasUnigrams(reading_.syllable().composedString() + kAnyTone)) return false;
+bool ZhuyinComposer::startsSyllable(char key) const { return startsSyllable(reading_.syllable(), key); }
+
+bool ZhuyinComposer::startsSyllable(const BopomofoSyllable& open, char key) const {
+  if (!abbreviated_ && !requireTone_ && !dictionary_->hasUnigrams(open.composedString() + kAnyTone)) return false;
   const BopomofoKeyboardLayout* layout = reading_.keyboardLayout();
-  BopomofoSyllable open = reading_.syllable();
   BopomofoSyllable joined = layout->syllableFromKeySequence(layout->keySequenceFromSyllable(open) + key);
   if (joined.hasToneMarker()) return false;
   // A key that spells one syllable in order with the keys before it continues that syllable, whatever it
@@ -1358,6 +1373,10 @@ bool ZhuyinComposer::backspace() {
         if (c == kSoftSpace) {
           pendingSoftSpace_ = true;
           continue;
+        }
+        if (requireTone_ && !reading_.isEmpty() && startsSyllable(c)) {
+          reading_.clear();
+          pendingOverwritten_ = true;
         }
         BopomofoReadingBuffer prev = reading_;
         bool tf = prev.isEmpty() && isToneKey(c);
@@ -2178,7 +2197,7 @@ bool ZhuyinComposer::choose(const Segment& segment, const std::string& value, bo
     // Subcase 1d: fall back to Zhuyin decoding of the raw keys (e.g. CP值 -> 很直).
     ZhuyinComposer temp(lm_, bigram_, userModel_, LatticeDecoder::kContextWeight, LatticeDecoder::kTrigramWeight,
                         chars_, LatticeDecoder::kCharWeight, nullptr, abbreviated_, omitTones_, fuzzy_,
-                        reading_.keyboardLayout());
+                        reading_.keyboardLayout(), requireTone_);
     if (decoder_.shanjieLm()) temp.setShanjieLm(decoder_.shanjieLm());
     std::string raw = ReplaceSoftSpaces(slot.rawKeys);
     bool ok = !raw.empty();

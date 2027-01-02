@@ -112,7 +112,8 @@ std::unique_ptr<ZhuyinComposer> ZhuyinSession::makeComposerInstance(bool scratch
                                                  LatticeDecoder::kContextWeight, LatticeDecoder::kTrigramWeight,
                                                  env.chars, LatticeDecoder::kCharWeight,
                                                  learns ? env.personal : nullptr, spec_.abbreviated,
-                                                 spec_.omitTones, spec_.fuzzy, ZhuyinLayoutOf(spec_.keyboardLayout));
+                                                 spec_.omitTones, spec_.fuzzy, ZhuyinLayoutOf(spec_.keyboardLayout),
+                                                 spec_.requireTone);
   if (!spec_.boBan && spec_.mixedInput) {
     zhuyin->setMixedConfig(ZhuyinMixedConfig{env.mixedWords, env.isEnglish,
                                              spec_.zhuyinToEnglish, spec_.englishPhraseFirst,
@@ -138,6 +139,7 @@ std::string ZhuyinSession::syncConfig() {
   bool single = env.settings->flag(Setting::kBoBan);
   bool abbreviated = !single && env.settings->flag(Setting::kAbbreviated);
   bool omitTones = !single && !abbreviated && env.settings->flag(Setting::kOmitTones);
+  bool requireTone = !single && !abbreviated && !omitTones && env.settings->flag(Setting::kRequireTone);
   bool fuzzy = env.settings->flag(Setting::kFuzzySounds);
   bool rememberChoices = env.settings->flag(Setting::kRememberChoices);
   bool mixedInput = !single && env.settings->flag(Setting::kMixedInput);
@@ -161,7 +163,7 @@ std::string ZhuyinSession::syncConfig() {
     notice_ = notice;
   }
 
-  Spec next{host_.personal(), abbreviated, omitTones, fuzzy, rememberChoices, openWord,
+  Spec next{host_.personal(), abbreviated, omitTones, requireTone, fuzzy, rememberChoices, openWord,
             zhuyinToEnglish, englishPhraseFirst, mixedInput, zhuyinKeys, single, keyboardLayout,
             env.models, env.userPhrasesVersion};
   if (composer_ && next == spec_) return notice;
