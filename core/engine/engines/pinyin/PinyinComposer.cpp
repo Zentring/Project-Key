@@ -619,9 +619,13 @@ void PinyinComposer::setShanjieLm(std::shared_ptr<const ShanjieLm> shanjieLm) {
 bool PinyinComposer::refine() {
   if (!refinePending()) return false;
   std::string before = text();
-  WalkSnapshot snap = buildWalkSnapshot(/*forRefine=*/true);
+  WalkSnapshot snap = buildWalkSnapshot(/*forRefine=*/true, usedRawFallback_);
   if (snap.lattice.length == 0) return false;
   DecodeResult res = refiner_->decode(snap.lattice);
+  if (res.segments.empty()) {
+    refined_ = true;
+    return false;
+  }
   decoder_.keepRefined(snap.lattice, res);
   runs_ = std::move(snap.runs);
   pendingRaw_ = snap.pendingRaw;
@@ -632,12 +636,16 @@ bool PinyinComposer::refine() {
 
 IComposer::RefineJob PinyinComposer::refineJob() {
   if (!refinePending()) return {};
-  auto snap = std::make_shared<WalkSnapshot>(buildWalkSnapshot(/*forRefine=*/true));
+  auto snap = std::make_shared<WalkSnapshot>(buildWalkSnapshot(/*forRefine=*/true, usedRawFallback_));
   if (snap->lattice.length == 0) return {};
   return [this, refiner = refiner_, snap, revision = revision_](const CancelToken& cancel) -> std::function<bool()> {
     DecodeResult res = refiner->decode(snap->lattice, &cancel);
     return [this, revision, snap, res = std::move(res)]() mutable {
       if (revision != revision_) return false;
+      if (res.segments.empty()) {
+        refined_ = true;
+        return false;
+      }
       std::string before = text();
       decoder_.keepRefined(snap->lattice, res);
       runs_ = snap->runs;
@@ -665,6 +673,7 @@ void PinyinComposer::clear() {
   undoStack_.clear();
   hasOpenSyllable_ = false;
   symbolsHidden_ = false;
+  usedRawFallback_ = false;
   pendingRaw_.clear();
   shownRaw_.clear();
   syllables_.clear();
@@ -1002,6 +1011,7 @@ void PinyinComposer::walk() {
   runs_.clear();
   pendingRaw_.clear();
   shownRaw_.clear();
+  usedRawFallback_ = false;
   cursor_ = 0;
 
   if (atoms_.empty()) return decoder_.forgetRefined();
@@ -1012,6 +1022,7 @@ void PinyinComposer::walk() {
 
   DecodeResult res = decoder_.decode(snap.lattice);
   if (res.segments.empty()) {
+    usedRawFallback_ = true;
     snap = buildWalkSnapshot(/*forRefine=*/false, /*allowRawFallback=*/true);
     pendingRaw_ = snap.pendingRaw;
     if (snap.lattice.length == 0) return decoder_.forgetRefined();

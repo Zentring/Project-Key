@@ -268,6 +268,7 @@ class PinyinComposer final : public IComposer {
   // Open syllable tracking (at atomCursor_).
   bool hasOpenSyllable_ = false;
   bool symbolsHidden_ = false;
+  bool usedRawFallback_ = false;
   std::string pendingRaw_;  // trailing unmatched prefix shown as pendingReading()
   std::string shownRaw_;    // open syllable keys shown as shownReading()
 

@@ -3321,6 +3321,26 @@ int main(int argc, char** argv) {
       assert(apply);
       typePy(py, "a");
       assert(!apply());
+
+      // Deferred refine / refineJob must preserve raw fallback composition (nihao -> ihao).
+      py.clear();
+      typePy(py, "nihao");
+      py.setAtomCursor(0);
+      assert(py.deleteForwardAtom() && py.text() == "i好");
+      if (py.refinePending()) {
+        py.refine();
+        assert(py.text() == "i好" && py.formatPreedit(/*shuangpinKeys=*/false).text == "ihao");
+      }
+      py.clear();
+      typePy(py, "nihao");
+      py.setAtomCursor(0);
+      assert(py.deleteForwardAtom() && py.text() == "i好");
+      if (auto fallbackJob = py.refineJob()) {
+        auto applyFallback = fallbackJob(cancel);
+        assert(applyFallback);
+        applyFallback();
+        assert(py.text() == "i好" && py.formatPreedit(/*shuangpinKeys=*/false).text == "ihao");
+      }
     }
   }
 
