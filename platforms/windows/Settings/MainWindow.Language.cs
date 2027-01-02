@@ -151,6 +151,8 @@ public sealed partial class MainWindow {
     BoBanCard.Description = tr("輸入聲調後用方向鍵選字，空白鍵翻頁");
     OmitTonesCard.Header = tr("省略聲調");
     OmitTonesCard.Description = tr("ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」");
+    RequireToneCard.Header = tr("必須輸入聲調");
+    RequireToneCard.Description = tr("未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）");
     Localized41.Text = tr("拼音與雙拼");
     DigitPicksCard.Header = tr("數字鍵選字");
     DigitPicksCard.Description = tr("開啟後無法用數字標聲調");

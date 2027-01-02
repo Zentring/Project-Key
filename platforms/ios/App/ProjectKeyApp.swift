@@ -24,6 +24,7 @@ struct ContentView: View {
   // Setting::kKeyboardLayout: 大千, which the Zhuyin keys are, or a romanization, 5 on in Romanization's order.
   @AppStorage("KeyboardLayout", store: sharedDefaults) private var keyboardLayout = 0
   @AppStorage("OmitTones", store: sharedDefaults) private var omitTones = false
+  @AppStorage("RequireTone", store: sharedDefaults) private var requireTone = false
   @AppStorage("Abbreviated", store: sharedDefaults) private var abbreviated = true
   @AppStorage("FuzzySounds", store: sharedDefaults) private var fuzzySounds = false
   @AppStorage("MixedInput", store: sharedDefaults) private var mixedInput = true
@@ -87,6 +88,12 @@ struct ContentView: View {
             Text("省略聲調")
             Text("開啟時拼完整音節可直接打下一個，ㄕㄉㄜ 為「是的」；關閉時按到已有注音的位置會換掉它，ㄋㄧ 再按 ㄨ 為 ㄋㄨ")
           }
+          .disabled(abbreviated || (requireTone && !omitTones))
+          Toggle(isOn: $requireTone) {
+            Text("必須輸入聲調")
+            Text("未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）")
+          }
+          .disabled(abbreviated || (omitTones && !requireTone))
           Toggle("送出後重選注音詞", isOn: $zhuyinReconversion)
         }
         .disabled(sharedDefaults == nil)

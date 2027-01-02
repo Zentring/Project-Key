@@ -17,6 +17,7 @@ enum class Setting {
   kChoosingProofLastOn,
   kAbbreviated,         // 簡拼: a lone symbol stands for a syllable, and a key that cannot extend the open one starts the next
   kOmitTones,           // without 簡拼, a Zhuyin key in the place a whole syllable ends in starts the next, instead of replacing it
+  kRequireTone,         // without 簡拼 or 省略聲調, only Space or a tone key finishes a Zhuyin syllable; a non-continuing key overwrites it
   kFuzzySounds,         // 近似音: a word of ㄓ/ㄗ, ㄔ/ㄘ, ㄕ/ㄙ, ㄣ/ㄥ or ㄢ/ㄤ swapped is offered as well
   kRememberChoices,     // the user override model
   kShiftToggle,         // a lone Shift switches 中/英

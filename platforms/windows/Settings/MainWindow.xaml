@@ -176,6 +176,9 @@
               <tk:SettingsCard x:Name="OmitTonesCard" Header="省略聲調" Description="ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」">
                 <ToggleSwitch x:Name="OmitTones" OffContent="" OnContent="" MinWidth="0" />
               </tk:SettingsCard>
+              <tk:SettingsCard x:Name="RequireToneCard" Header="必須輸入聲調" Description="未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）">
+                <ToggleSwitch x:Name="RequireTone" OffContent="" OnContent="" MinWidth="0" />
+              </tk:SettingsCard>
             </StackPanel>
             <StackPanel x:Name="PinyinSettings" Grid.Column="1" Spacing="4">
               <TextBlock x:Name="Localized41" Margin="0,0,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="拼音與雙拼" />

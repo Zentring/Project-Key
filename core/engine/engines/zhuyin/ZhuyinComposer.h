@@ -45,7 +45,8 @@ class ZhuyinComposer final : public GridComposer {
                  std::shared_ptr<const PersonalModel> personal = nullptr,
                  bool abbreviated = true, bool omitTones = false, bool fuzzy = false,
                  const Formosa::Mandarin::BopomofoKeyboardLayout* layout =
-                     Formosa::Mandarin::BopomofoKeyboardLayout::StandardLayout());
+                     Formosa::Mandarin::BopomofoKeyboardLayout::StandardLayout(),
+                 bool requireTone = false);
 
   struct Correction {
     size_t at;
@@ -197,6 +198,7 @@ class ZhuyinComposer final : public GridComposer {
   KeyResult insertPendingSyllable(const Formosa::Mandarin::BopomofoReadingBuffer& untoned,
                                   const std::string& sylKeys, bool sylOverwritten, bool deferWalk = false);
   bool startsSyllable(char key) const;
+  bool startsSyllable(const Formosa::Mandarin::BopomofoSyllable& open, char key) const;
   bool joinPrevious(const Formosa::Mandarin::BopomofoSyllable& toned,
                     const std::string& sylKeys, bool sylOverwritten);
   void showReading(bool ending = false);
@@ -301,6 +303,7 @@ class ZhuyinComposer final : public GridComposer {
   bool openWord_ = false;
   bool abbreviated_;
   bool omitTones_;
+  bool requireTone_;
   bool fuzzy_;
   std::vector<SlotMeta> meta_;
   Formosa::Mandarin::BopomofoReadingBuffer reading_;

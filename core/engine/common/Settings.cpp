@@ -21,6 +21,7 @@ int Settings::DefaultValue(Setting setting) {
     case Setting::kAbbreviated:
     case Setting::kBoBan:
     case Setting::kOmitTones:
+    case Setting::kRequireTone:
     case Setting::kFuzzySounds:
     case Setting::kCandidatePosition:
     case Setting::kGridColumns:
@@ -106,6 +107,7 @@ const char* Settings::Name(Setting setting) {
     case Setting::kChoosingProofLastOn: return "ChoosingProofLastOn";
     case Setting::kAbbreviated: return "Abbreviated";
     case Setting::kOmitTones: return "OmitTones";
+    case Setting::kRequireTone: return "RequireTone";
     case Setting::kFuzzySounds: return "FuzzySounds";
     case Setting::kRememberChoices: return "RememberChoices";
     case Setting::kShiftToggle: return "ShiftToggle";

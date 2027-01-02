@@ -28,6 +28,7 @@ NSString *const PKProofPreviewKey = @"ProofPreview";
 NSString *const PKChoosingProofKey = @"ChoosingProof";
 NSString *const PKAbbreviatedKey = @"Abbreviated";
 NSString *const PKOmitTonesKey = @"OmitTones";
+NSString *const PKRequireToneKey = @"RequireTone";
 NSString *const PKFuzzySoundsKey = @"FuzzySounds";
 NSString *const PKEmojiListKey = @"EmojiList";
 NSString *const PKEmojiKeyCodeKey = @"EmojiKeyCode";

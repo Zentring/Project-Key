@@ -441,6 +441,7 @@ struct SettingsForm: View {
   @AppStorage(PKShuangpinKeysKey) private var shuangpinKeys = true
   @AppStorage(PKBoBanKey) private var boBan = false
   @AppStorage(PKOmitTonesKey) private var omitTones = false
+  @AppStorage(PKRequireToneKey) private var requireTone = false
   @AppStorage(PKAbbreviatedKey) private var abbreviated = false
   @AppStorage(PKFuzzySoundsKey) private var fuzzySounds = false
   @AppStorage(PKMixedInputKey) private var mixedInput = true
@@ -594,6 +595,7 @@ struct SettingsForm: View {
     add(.inputs, "倉頡輸入（Beta）", "中文鍵盤\t關閉\t倉頡（最多 5 碼）\t速成（首尾 2 碼）\t以倉頡字根輸入中文，啟用後可按 ⇧ 或 ⇪ 切換")
     add(.inputs, "ㄅ半模式", "注音\t輸入聲調後用方向鍵選字，空白鍵翻頁")
     add(.inputs, "省略聲調", "注音\tㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」")
+    add(.inputs, "必須輸入聲調", "注音\t未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）")
     add(.inputs, "送出後重選注音詞（Shift+Backspace）", "注音")
     add(.inputs, "數字鍵選字", "拼音與雙拼\t開啟後無法用數字標聲調")
     add(.inputs, "組字音節上限", "拼音與雙拼\t不限\t2 個音節\t4 個音節\t8 個音節\t16 個音節\t32 個音節\t超過上限時，自動送出前面的完整詞，保留後面的音節供修改")
@@ -769,6 +771,7 @@ struct SettingsForm: View {
     choice(PKCangjieKey, cangjie, [0: "關閉", 1: "倉頡（最多 5 碼）", 2: "速成（首尾 2 碼）"])
     flag(PKBoBanKey, boBan)
     flag(PKOmitTonesKey, omitTones)
+    flag(PKRequireToneKey, requireTone)
     flag("ZhuyinReconversion", zhuyinReconversion)
     flag(PKDigitPicksKey, digitPicks)
     choice(PKCompositionLimitKey, compositionLimit, [0: "不限", 2: "2 個音節", 4: "4 個音節", 8: "8 個音節", 16: "16 個音節", 32: "32 個音節"])
@@ -922,7 +925,8 @@ struct SettingsForm: View {
   private var hasPinyin: Bool { (traditional && !traditionalZhuyin) || (simplified && !simplifiedZhuyin) }
   private var canSetPunctuationWidth: Bool { chinese && (!microsoftPunctuation || hasPinyin || cangjieOn) }
   private var zhuyinSentence: Bool { hasZhuyin && !boBan }
-  private var canOmitTones: Bool { zhuyinSentence && !abbreviated }
+  private var canOmitTones: Bool { zhuyinSentence && !abbreviated && (!requireTone || omitTones) }
+  private var canRequireTone: Bool { zhuyinSentence && !abbreviated && (!omitTones || requireTone) }
   private var chineseSentence: Bool { hasPinyin || zhuyinSentence }
   private var mixedInputActive: Bool { chineseSentence && mixedInput }
   private var canShowZhuyinKeys: Bool { zhuyinSentence && mixedInput && !abbreviated && !omitTones }
@@ -1089,6 +1093,11 @@ struct SettingsForm: View {
           Text(ui("ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」"))
         }
         .disabled(!canOmitTones)
+        Toggle(isOn: $requireTone) {
+          SettingTitle("必須輸入聲調", color: sentenceLabel)
+          Text(ui("未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）"))
+        }
+        .disabled(!canRequireTone)
         Toggle(isOn: $zhuyinReconversion) { SettingTitle("送出後重選注音詞（Shift+Backspace）") }
         .disabled(!zhuyinSentence)
       }
@@ -3795,6 +3804,7 @@ private let interfaceMessages: [String: [String]] = [
   "拼音": ["拼音", "Pinyin", "ピンイン"],
   "雙拼": ["双拼", "Shuangpin", "双拼"],
   "省略聲調": ["省略声调", "Omit tones", "声調を省略"],
+  "必須輸入聲調": ["必须输入声调", "Require tones", "声調の入力を必須にする"],
   "數字鍵選字": ["数字键选字", "Select with number keys", "数字キーで候補を選択"],
   "組字音節上限": ["组字音节上限", "Syllable limit", "音節数の上限"],
   "雙拼顯示按鍵": ["双拼显示按键", "Show Shuangpin keys", "双拼のキーを表示"],
@@ -3899,6 +3909,7 @@ private let interfaceMessages: [String: [String]] = [
   "ㄅ半模式": ["ㄅ半模式", "BoBan mode", "ㄅ半モード"],
   "輸入聲調後用方向鍵選字，空白鍵翻頁": ["输入声调后用方向键选字，空格键翻页", "After a tone, use arrows to select and Space to page", "声調入力後、矢印で選択、スペースでページ移動"],
   "ㄕㄉㄜ 直接成「是的」；關閉時 ㄞㄋㄧˇ 仍為「愛你」": ["ㄕㄉㄜ 直接成“是的”；关闭时 ㄞㄋㄧˇ 仍为“爱你”", "Type ㄕㄉㄜ for 是的; when off, ㄞㄋㄧˇ is still 愛你", "ㄕㄉㄜ で「是的」を入力。オフでも ㄞㄋㄧˇ は「愛你」"],
+  "未按空白鍵或聲調鍵不自動成字，無法接續的注音會直接覆蓋（如 ㄞㄋ → ㄋ）": ["未按空格键或声调键不自动成字，无法接续的注音会直接覆盖（如 ㄞㄋ → ㄋ）", "Complete syllables only on Space or a tone key; non-continuing symbols overwrite the open reading (e.g. ㄞㄋ → ㄋ)", "スペースか声調キーを押すまで変換せず、続けられない注音は上書きします（例：ㄞㄋ → ㄋ）"],
   "開啟後無法用數字標聲調": ["开启后无法用数字标声调", "Disables tone numbers", "数字による声調入力は無効になります"],
   "超過上限時，自動送出前面的完整詞，保留後面的音節供修改": ["超过上限时，自动提交前面的完整词，保留后面的音节供修改", "Commit earlier words and keep the latest syllables editable", "先頭の単語を確定し、末尾の音節を編集可能にします"],
   "組字區顯示按下的雙拼鍵，不展開為漢語拼音": ["组字区显示按下的双拼键，不展开为汉语拼音", "Show typed keys instead of expanded Pinyin", "ピンインに展開せず、押したキーを表示します"],

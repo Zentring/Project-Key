@@ -40,7 +40,7 @@ using ProjectKey::Segment;
 
 namespace {
 
-void type(Composer& composer, const std::string& keys) {
+void type(ProjectKey::IComposer& composer, const std::string& keys) {
   for (char key : keys) {
     auto result = key == ' ' ? composer.completeWithFirstTone() : composer.typeReadingKey(key);
     assert(result == Composer::KeyResult::kHandled);
@@ -64,7 +64,7 @@ std::string tempPath(const char* name) {
   return (TestRoot() / name).string();
 }
 
-const Segment* find(const Composer& composer, const std::string& reading) {
+const Segment* find(const ProjectKey::IComposer& composer, const std::string& reading) {
   for (const Segment& segment : composer.segments()) {
     if (segment.reading == reading) return &segment;
   }
@@ -439,6 +439,49 @@ int main(int argc, char** argv) {
     toneless.clear();
     type(toneless, ",su3");
     assert(toneless.text() == "誒你");
+  }
+  // RequireTone (#283): never auto-commit an untoned syllable; any non-continuing key overwrites the open reading.
+  {
+    ProjectKey::ZhuyinComposer strict(lm, nullptr, nullptr, Composer::kContextWeight, Composer::kTrigramWeight, nullptr,
+                                      Composer::kCharWeight, nullptr, /*abbreviated=*/false, /*omitTones=*/false,
+                                      /*fuzzy=*/false, Formosa::Mandarin::BopomofoKeyboardLayout::StandardLayout(),
+                                      /*requireTone=*/true);
+    // Every medial and vowel followed by ㄋ overwrites instead of committing an untoned word.
+    for (char stray : std::string("8ik,9ol.0p;/-ujm")) {
+      strict.clear();
+      type(strict, std::string(1, stray) + "s");
+      assert(strict.readingCount() == 0 && strict.text().empty() && strict.pendingReading() == "ㄋ");
+      type(strict, "u3");
+      assert(strict.readingCount() == 1 && strict.text() == "你" && !strict.hasPendingReading());
+    }
+    strict.clear();
+    type(strict, ",2");
+    assert(strict.readingCount() == 0 && strict.pendingReading() == "ㄉ");
+    assert(strict.backspace() && strict.isEmpty());
+    // Invalid later-place combinations overwrite too (ㄓ+ㄧ -> ㄧ, ㄅ+ㄩ -> ㄩ); same-place edits still replace in place.
+    strict.clear();
+    type(strict, "5u");
+    assert(strict.readingCount() == 0 && strict.pendingReading() == "ㄧ");
+    strict.clear();
+    type(strict, "1m");
+    assert(strict.readingCount() == 0 && strict.pendingReading() == "ㄩ");
+    strict.clear();
+    type(strict, "suj");
+    assert(strict.readingCount() == 0 && strict.pendingReading() == "ㄋㄨ");
+    strict.clear();
+    type(strict, "cl.4");
+    assert(strict.readingCount() == 1 && strict.text() == "後");
+    // Explicit tone or Space still completes syllables normally.
+    strict.clear();
+    type(strict, ",4su3");
+    assert(strict.readingCount() == 2 && strict.text() == "誒你");
+    strict.clear();
+    type(strict, "ji3rup wu0 ");
+    assert(strict.text() == "我今天" && !strict.hasPendingReading());
+    // Out-of-order keys overwrite instead of merging into a reordered syllable.
+    strict.clear();
+    type(strict, ",su4");
+    assert(strict.readingCount() == 1 && !find(strict, "ㄋㄧㄝˋ"));
   }
   composer.clear();
   type(composer, "u8r");

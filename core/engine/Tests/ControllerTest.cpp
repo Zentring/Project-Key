@@ -6583,6 +6583,80 @@ int main(int argc, char** argv) {
       assert(app.committed == sent && app.marked.empty());
     }
   }
+  // Setting::kRequireTone (#283): never auto-commit untoned symbols in either pure Zhuyin or mixed input,
+  // while preserving inline English word recognition and Backspace editing.
+  for (int mixed : {0, 1}) {
+    MemorySettings prefs;
+    prefs.set(Setting::kMixedInput, mixed);
+    prefs.set(Setting::kRequireTone, 1);
+    prefs.set(Setting::kTypingCandidates, 1);
+    Environment local;
+    local.settings = &prefs;
+    local.lm = env.lm;
+    local.mixedWords = std::make_shared<MixedWords>();
+    local.isEnglish = [](const std::string& text) {
+      return text == "code" || text == "apple" || text == "hello" || text == "cod";
+    };
+    local.isEnglishPrefix = [](const std::string& text) {
+      return std::string("code").starts_with(text) || std::string("apple").starts_with(text) ||
+             std::string("hello").starts_with(text);
+    };
+    FakeClient app;
+    Controller input(local, app);
+    for (const auto& [keys, sent] : std::vector<std::pair<std::string, std::string>>{
+             {",2", "ㄉ"}, {"n2", "ㄉ"}, {",k", "ㄜ"}, {",su3", "你"}, {"nsu3", "你"},
+             {"9su3", "你"}, {"8su3", "你"}, {"usu3", "你"}, {"jsu3", "你"}, {"msu3", "你"},
+             {"osu3", "你"}, {"/su3", "你"}, {"5u", "ㄧ"}, {"cl.4", "後"}, {",4su3", "誒你"}}) {
+      app.committed.clear();
+      Type(input, keys);
+      assert(input.handleKey(Special(ProjectKey::Key::kReturn)));
+      assert(app.committed == sent && app.marked.empty());
+    }
+    // Backspace after overwritten open reading stays clean (,su + BS -> ㄋ, never ㄋㄝ).
+    app.committed.clear();
+    Type(input, ",su");
+    assert(app.marked == "ㄋㄧ");
+    assert(input.handleKey(Special(ProjectKey::Key::kBackspace)));
+    assert(app.marked == "ㄋ");
+    assert(input.handleKey(Special(ProjectKey::Key::kEscape)));
+    if (mixed) {
+      for (const auto& [keys, sent] : std::vector<std::pair<std::string, std::string>>{
+               {"code", "code"}, {"apple", "apple"}, {"hello", "hello"}, {"su3,cl3hello", "你好hello"}}) {
+        app.committed.clear();
+        Type(input, keys);
+        assert(input.handleKey(Special(ProjectKey::Key::kReturn)));
+        assert(app.committed == sent && app.marked.empty());
+      }
+      // Out-of-order reordered reading is disabled in RequireTone mode: Space after "81" must not be swallowed.
+      prefs.set(Setting::kSpaceAction, 4);
+      app.committed.clear();
+      Type(input, "81 ");
+      assert(input.handleKey(Special(ProjectKey::Key::kReturn)));
+      assert(app.committed == "81 " && app.marked.empty());
+      prefs.remove(Setting::kSpaceAction);
+    }
+    // With ReturnAction=1 (openWord), overwriting a lone ㄝ never leaves 誒 in the grid.
+    prefs.set(Setting::kReturnAction, 1);
+    app.committed.clear();
+    Type(input, ",2");
+    assert(app.marked == "ㄉ");
+    assert(input.handleKey(Special(ProjectKey::Key::kEscape)));
+  }
+  // Setting::kOmitTones takes precedence over Setting::kRequireTone when both flags are stored.
+  {
+    MemorySettings prefs;
+    prefs.set(Setting::kMixedInput, 0);
+    prefs.set(Setting::kOmitTones, 1);
+    prefs.set(Setting::kRequireTone, 1);
+    Environment local;
+    local.settings = &prefs;
+    local.lm = env.lm;
+    FakeClient app;
+    Controller input(local, app);
+    Type(input, "9su3");
+    assert(input.handleKey(Special(ProjectKey::Key::kReturn)));
+    assert(app.committed == "愛你");
+  }
   // 中英間加空格 (#74): a space between Han and ASCII letters or digits, once; URLs and e-mail addresses untouched.
   assert(CjkSpaced("這台iPhone很好用") == "這台 iPhone 很好用");
   assert(CjkSpaced("支援ARM64架構") == "支援 ARM64 架構");
