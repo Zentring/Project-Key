@@ -976,8 +976,9 @@ int main(int argc, char** argv) {
       EscapeAll(ctrl, client);
     }
 
-    // Caps Lock + German Ü in Pinyin: l + CapsLock(Ü) + 4 matches US lv4!
+    // Caps Lock + German Ü in Pinyin (tone-digit mode): l + CapsLock(Ü) + 4 matches US lv4!
     settings.set(Setting::kKeyboardLayout, 5);
+    settings.set(Setting::kDigitPicks, 0);
     EscapeAll(ctrl, client);
     client.committed.clear();
     assert(ctrl.handleKey(GermanKey("l")));
@@ -990,6 +991,7 @@ int main(int argc, char** argv) {
     const std::string deCapsUmlaut = client.committed;
     const std::string usLv4 = TypeSentenceUs(ctrl, client, "lv4", /*romanized=*/true);
     assert(!deCapsUmlaut.empty() && deCapsUmlaut == usLv4);
+    settings.remove(Setting::kDigitPicks);
 
     // Windows' German Caps Lock is Shift Lock: the digit row and , . type their upper marks, and stay Zhuyin keys.
     const auto locked = [](const std::string& characters, const std::string& unlocked, bool shift = false) {

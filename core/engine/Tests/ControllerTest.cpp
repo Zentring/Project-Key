@@ -409,6 +409,7 @@ void TestCodePointInput(const Environment& env) {
 
   // Pinyin: both empty direct commit and mid-composition literal insertion work.
   prefs.set(Setting::kKeyboardLayout, 5);
+  prefs.set(Setting::kDigitPicks, 0);
   host.committed.clear();
   Type(ctrl, "`u2026");
   assert(ctrl.handleKey(Special(ProjectKey::Key::kReturn)) && host.committed == "…");
@@ -417,6 +418,7 @@ void TestCodePointInput(const Environment& env) {
   assert(host.marked == "ni3`bA14B");
   assert(ctrl.handleKey(Special(ProjectKey::Key::kReturn)) && host.marked == "ni3…");
   EscapeAll(ctrl, host);
+  prefs.remove(Setting::kDigitPicks);
   prefs.remove(Setting::kKeyboardLayout);
 
   // Custom selection keys containing 'u' and 'b' still allow `u and `b.
@@ -2698,6 +2700,7 @@ int main(int argc, char** argv) {
   // 漢語拼音 (5) and 微軟雙拼 (16): Ctrl+, and Ctrl+; commit the sentence with ， and ；,
   // even in 雙拼 when ; after an initial is a reading key (ing).
   settings.set(Setting::kKeyboardLayout, 5);
+  settings.set(Setting::kDigitPicks, 0);  // tone-digit mode for ni3hao3 tests below
   {
     Type(controller, "ni3hao3");
     std::string sentence = Joined(client.panel.segments);
@@ -2846,11 +2849,11 @@ int main(int argc, char** argv) {
     // moving the cursor left before pending punctuation lets letters insert before it.
     before = client.committed.size();
     Type(controller, "ni3hao3");
-    assert(controller.handleKey(Special(ProjectKey::Key::kLeft)));
+    for (int i = 0; i < 4; ++i) assert(controller.handleKey(Special(ProjectKey::Key::kLeft)));
     assert(controller.handleKey(Press("/")) && client.marked.empty() && client.committed.substr(before) == "你、好");
     before = client.committed.size();
     Type(controller, "ni3hao3");
-    assert(controller.handleKey(Special(ProjectKey::Key::kLeft)));
+    for (int i = 0; i < 4; ++i) assert(controller.handleKey(Special(ProjectKey::Key::kLeft)));
     assert(controller.handleKey(Press("<")) && client.marked.empty() && client.committed.substr(before) == "你《好");
     before = client.committed.size();
     assert(controller.handleKey(Press("/")) && client.marked == "、");
@@ -2875,6 +2878,7 @@ int main(int argc, char** argv) {
       } snapClient;
       MemorySettings snapPrefs;
       snapPrefs.set(Setting::kKeyboardLayout, 5);
+      snapPrefs.set(Setting::kDigitPicks, 0);
       snapPrefs.set(Setting::kControlPunctuation, ctrlPunct);
       Environment snapEnv = env;
       snapEnv.settings = &snapPrefs;
@@ -2975,6 +2979,7 @@ int main(int argc, char** argv) {
     assert(saved.get(Setting::kKeyboardLayout) == 22 && saved.get(Setting::kSimplifiedKeyboardLayout) == -1);
   }
   settings.set(Setting::kControlPunctuation, 1);
+  settings.remove(Setting::kDigitPicks);
   settings.remove(Setting::kKeyboardLayout);
 
   // 倚天 (1): , . ' ; / are all Zhuyin keys (and plain ' is ’), and all Ctrl mappings work.
@@ -5259,6 +5264,7 @@ int main(int argc, char** argv) {
   env.appTypesUnhandledKeys = false;
   // In Pinyin mode, numpad digits type numbers instead of tone keys.
   settings.set(Setting::kKeyboardLayout, 5);
+  settings.set(Setting::kDigitPicks, 0);
   assert(!controller.handleKey(Numpad("3")) && client.marked.empty());
   settings.set(Setting::kKeypadPicks, 0);
   Type(controller, "ni");
@@ -5274,6 +5280,7 @@ int main(int argc, char** argv) {
   before = client.committed.size();
   assert(controller.handleKey(Numpad("1")) && client.marked.empty());
   assert(client.committed.substr(before) == sentence + "1");
+  settings.remove(Setting::kDigitPicks);
   settings.set(Setting::kKeyboardLayout, 0);
 
   // Choosing the word before the cursor, as macOS does, the shorter candidates end at the cursor:
@@ -5401,11 +5408,13 @@ int main(int argc, char** argv) {
   // changes, including when switching back to Zhuyin.
   std::ofstream(env.userPhrasesPath) << "鍵小 xiao-jian\n";
   settings.set(Setting::kKeyboardLayout, 5);
+  settings.set(Setting::kDigitPicks, 0);
   for (const char* keys : {"xiaojian ", "xiao2jian3 "}) {
     size_t typedBefore = client.committed.size();
     Type(controller, keys);
     assert(client.committed.substr(typedBefore) == "鍵小");
   }
+  settings.remove(Setting::kDigitPicks);
   settings.set(Setting::kKeyboardLayout, 0);
   Type(controller, "vul3ru04");
   assert(client.marked == "鍵小");
@@ -6092,8 +6101,7 @@ int main(int argc, char** argv) {
     assert(app.panel.rows.front().front() == "shed");
     press(ProjectKey::Key::kDown);
     press(ProjectKey::Key::kRight);
-    press(ProjectKey::Key::kSpace);
-    press(ProjectKey::Key::kSpace);  // Commit the chosen Chinese word.
+    press(ProjectKey::Key::kSpace);  // Commits the chosen Chinese word directly (covers entire run).
     assert(app.committed == "設定");
     Type(input, "shed");
     assert(app.panel.rows.front().front() == "設定");
@@ -6199,7 +6207,8 @@ int main(int argc, char** argv) {
     assert(app.committed == "can" && local.userChoices->version() == version);
     app.committed.clear();
     Type(input, "can");
-    input.clickCandidate(0, 1);  // prefer Chinese again
+    input.clickCandidate(0, 1);  // prefer Chinese again (commits since it covers entire run)
+    app.committed.clear();
     EscapeAll(input, app);
     Type(input, "can");
     assert(app.panel.rows.front().front() != "can");
@@ -6758,8 +6767,9 @@ int main(int argc, char** argv) {
           prefs.set(Setting::kReturnAction, 1);  // Enter sends Pinyin converted, not its letters
           for (bool appTypes : {false, true}) {
             local.appTypesUnhandledKeys = appTypes;
-            for (int layout : {0, 5}) {  // 大千, 漢語拼音, whose digit row types itself as well
+            for (int layout : {0, 5}) {  // 大千, 漢語拼音 (tone-digit mode), whose digit row types itself as well
               prefs.set(Setting::kKeyboardLayout, layout);
+              if (layout) prefs.set(Setting::kDigitPicks, 0);
               const std::string han = layout ? "wo3" : "ji3";
               for (bool numpad : {true, false}) {
                 if (!numpad && !layout) continue;  // Zhuyin keys
@@ -6771,6 +6781,7 @@ int main(int argc, char** argv) {
                 assert(terminal.handleKey(Special(ProjectKey::Key::kReturn)));
                 assert(blind.committed == "我 101 我");
               }
+              prefs.remove(Setting::kDigitPicks);
             }
             prefs.remove(Setting::kKeyboardLayout);
             terminal.reset();
@@ -7015,13 +7026,15 @@ int main(int argc, char** argv) {
     assert(mismatches == 0 && compared * 100 >= static_cast<int>(sentences.size()) * 99);
   }
   // #30: the tail can grow without moving the candidate row past unconfirmed Pinyin.
+  // Progressive Pinyin places the full decoded sentence at Candidate #1 and the first phrase at #2.
   {
     auto before = client.committed;
     settings.set(Setting::kTypingCandidates, 1);
     settings.set(Setting::kCandidatePosition, 1);
     Type(controller, "zheshiceshi");
-    assert(client.panel.activeSegment == 0 && client.panel.rows.front().front() == "這是");
-    controller.clickCandidate(0, 0);
+    assert(client.panel.activeSegment == 0 && client.panel.rows.front()[0] == "這是測試" &&
+           client.panel.rows.front()[1] == "這是");
+    controller.clickCandidate(0, 1);
     assert(client.marked == "這是ce shi" && client.panel.activeSegment == 1 && client.committed == before);
     assert(controller.handleKey(Special(ProjectKey::Key::kSpace)));
     assert(client.committed == before + "這是測試" && client.marked.empty());
@@ -7039,16 +7052,18 @@ int main(int argc, char** argv) {
     assert(controller.handleKey(Special(ProjectKey::Key::kReturn)));
     assert(client.marked == "這shi ce shi" && client.committed == before);
     assert(client.panel.activeSegment == 1);
-    assert(std::find(controller.candidates().begin(), controller.candidates().end(), "是") != controller.candidates().end());
+    auto shi = std::find(controller.candidates().begin(), controller.candidates().end(), "是");
+    assert(shi != controller.candidates().end());
+    for (auto it = controller.candidates().begin(); it != shi; ++it) assert(controller.handleKey(Special(ProjectKey::Key::kRight)));
     assert(controller.handleKey(Special(ProjectKey::Key::kReturn)));
     assert(client.marked == "這是ce shi" && client.committed == before);
     assert(controller.handleKey(Special(ProjectKey::Key::kReturn)));
-    assert(client.marked == "這是測試" && client.committed == before);
-    assert(controller.handleKey(Special(ProjectKey::Key::kTab)));
     assert(client.committed == before + "這是測試" && client.marked.empty());
     client.committed = before;
     settings.remove(Setting::kTypingCandidates);
   }
+  // Tone-digit Pinyin tests below use kDigitPicks = 0.
+  settings.set(Setting::kDigitPicks, 0);
   // The composition shows the syllables as their letters, spaced apart, and the proof row the sentence.
   Type(controller, "ni3hao3");
   assert(client.marked == "ni3 hao3" && client.panelVisible && Joined(client.panel.segments) == nihao);
@@ -7059,11 +7074,15 @@ int main(int argc, char** argv) {
   Type(controller, ".");
   assert(client.committed == committedBefore + nihao + "，。" && client.marked.empty() && !client.panelVisible);
   client.committed = committedBefore;
-  // Without tones, the caret after the syllable it is moved to, and letters that spell no syllable yet
-  // as they are, spaced from the rest.
+  // Without tones, letter-level cursor moves inside syllables, and letters that spell no syllable yet
+  // show as they are, spaced from the rest.
   Type(controller, "nihao");
   assert(client.marked == "ni hao" && client.caret == 6);
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 2);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 5);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 4);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 3);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 1);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 0);
   EscapeAll(controller, client);
   Type(controller, "nihaozh");
   assert(client.marked == "ni hao zh" && client.caret == 9);
@@ -7533,15 +7552,18 @@ int main(int argc, char** argv) {
   Type(controller, "a");
   assert(controller.handleKey(Special(ProjectKey::Key::kBackspace)) && client.marked == chosen);
   EscapeAll(controller, client);
-  // Space takes the highlighted word while others follow it, and sends the sentence at the last.
+  // Space confirms Candidate #1 (full decoded sentence) in one press; picking a shorter prefix
+  // candidate (digit 2) locks that prefix and continues with the remaining Pinyin until committed.
   committedBefore = client.committed;
   Type(controller, "zheshiceshi");
+  assert(client.panel.rows[0][0] == "這是測試");
   assert(controller.handleKey(Special(ProjectKey::Key::kSpace)));
+  assert(client.marked.empty() && client.committed == committedBefore + "這是測試");
+  client.committed = committedBefore;
+  Type(controller, "zheshiceshi");
+  assert(controller.handleKey(Press("2")));
   assert(client.committed == committedBefore && !client.marked.empty() && client.marked != letters);
-  for (int presses = 0; presses < 3 && !client.marked.empty(); presses++) {
-    assert(client.committed == committedBefore);  // nothing is sent before the last word
-    assert(controller.handleKey(Special(ProjectKey::Key::kSpace)));
-  }
+  assert(controller.handleKey(Special(ProjectKey::Key::kSpace)));
   assert(client.marked.empty() && client.committed.size() > committedBefore.size());
   client.committed = committedBefore;
   // In a column, the first Down goes to the second word, the first being highlighted already.
@@ -7550,13 +7572,16 @@ int main(int argc, char** argv) {
   assert(controller.handleKey(Special(ProjectKey::Key::kDown)) && client.panel.selection == 1);
   EscapeAll(controller, client);
   settings.remove(Setting::kVertical);
-  settings.remove(Setting::kDigitPicks);
-  // 獨立輸入視窗: the letters go over the proof row instead, ‸ at a cursor inside them.
+  // Tone-digit Pinyin mode (kDigitPicks = 0) tests below.
+  settings.set(Setting::kDigitPicks, 0);
+  // 獨立輸入視窗: the letters go over the proof row instead, ‸ at a letter-level cursor inside them.
   settings.set(Setting::kInputWindow, 1);
   Type(controller, "nihao");
   assert(client.marked == "　" && client.panel.spelling == "ni hao" && Joined(client.panel.segments).size() == nihao.size());
   assert(client.typed == "ni hao" && client.typedCaret == 6 && client.sentence == Joined(client.panel.segments));
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.panel.spelling == "ni‸ hao");
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.panel.spelling == "ni ha‸o");
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.panel.spelling == "ni h‸ao");
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.panel.spelling == "ni ‸hao");
   EscapeAll(controller, client);
   settings.remove(Setting::kInputWindow);
   // #27: promote 辦公室 so the test does not depend on its score relative to 幫手.
@@ -7578,27 +7603,29 @@ int main(int argc, char** argv) {
   assert(client.marked == "bang shou" && Joined(client.panel.segments) == "幫手");
   EscapeAll(controller, client);
   std::filesystem::remove(env.userPhrasesPath);
-  // Without 簡拼 too, a whole syllable goes into the sentence as it is spelled, so the cursor moves
+  // Without 拼音簡拼 too, a whole syllable goes into the sentence as it is spelled, so the cursor moves
   // and Down opens the candidates without a tone; letters that are no syllable yet stand for those
   // they begin, so the sentence keeps a word for them.
-  int abbreviatedBefore = settings.get(Setting::kAbbreviated);
-  settings.set(Setting::kAbbreviated, 0);
+  int abbreviatedBefore = settings.get(Setting::kPinyinAbbreviated);
+  settings.set(Setting::kPinyinAbbreviated, 0);
   Type(controller, "nihao");
   assert(client.marked == "ni hao" && client.panel.pendingReading.empty() && Joined(client.panel.segments).size() == nihao.size());
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 2);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 5);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 4);
+  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && client.caret == 3);
   assert(controller.handleKey(Special(ProjectKey::Key::kDown)) && !controller.candidates().empty());
   EscapeAll(controller, client);
   Type(controller, "nizh");
   assert(client.marked == "ni zh" && client.panel.pendingReading.empty());
   EscapeAll(controller, client);
-  settings.set(Setting::kAbbreviated, abbreviatedBefore);
+  settings.set(Setting::kPinyinAbbreviated, abbreviatedBefore);
   // Typed without tones, as pinyin mostly is, +, Shift+arrows and Delete write the word's whole reading,
   // as its lines need: the likeliest the dictionary has for it.
   std::filesystem::remove(env.userPhrasesPath);
   std::filesystem::remove(excludedPath);
   Type(controller, "nihao");
   std::string toneless = Joined(client.panel.segments);
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && controller.handleKey(Special(ProjectKey::Key::kLeft)));
+  assert(controller.handleKey(Special(ProjectKey::Key::kHome)));
   assert(controller.handleKey(Special(ProjectKey::Key::kDown)) && controller.candidates()[0] == toneless);
   assert(controller.handleKey(Press("+")) && ReadFileText(env.userPhrasesPath) == toneless + " ㄋㄧˇ-ㄏㄠˇ\n");
   EscapeAll(controller, client);
@@ -7609,13 +7636,13 @@ int main(int argc, char** argv) {
   EscapeAll(controller, client);
   std::filesystem::remove(env.userPhrasesPath);
   Type(controller, "nihao");
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && controller.handleKey(Special(ProjectKey::Key::kLeft)));
+  assert(controller.handleKey(Special(ProjectKey::Key::kHome)));
   assert(controller.handleKey(Special(ProjectKey::Key::kDown)) && controller.candidates()[0] == toneless);
   assert(controller.handleKey(Special(ProjectKey::Key::kForwardDelete)) && controller.handleKey(Special(ProjectKey::Key::kForwardDelete)));
   assert(ReadFileText(excludedPath) == toneless + " ㄋㄧˇ-ㄏㄠˇ\n");
   EscapeAll(controller, client);
   Type(controller, "nihao");
-  assert(controller.handleKey(Special(ProjectKey::Key::kLeft)) && controller.handleKey(Special(ProjectKey::Key::kLeft)));
+  assert(controller.handleKey(Special(ProjectKey::Key::kHome)));
   assert(controller.handleKey(Special(ProjectKey::Key::kDown)));
   assert(std::find(controller.candidates().begin(), controller.candidates().end(), toneless) == controller.candidates().end());  // excluded
   EscapeAll(controller, client);
@@ -7763,6 +7790,7 @@ int main(int argc, char** argv) {
   }
   assert(client.marked == jing);
   EscapeAll(controller, client);
+  settings.remove(Setting::kDigitPicks);
   settings.remove(Setting::kKeyboardLayout);
   // In Zhuyin too, where it is on a Zhuyin key (大千's - is ㄦ).
   KeyEvent deadZhuyin = Press("-");
@@ -7774,6 +7802,7 @@ int main(int argc, char** argv) {
   assert(settings.get(Setting::kSimplifiedKeyboardLayout) == -1);
   settings.set(Setting::kSimplified, 1);
   settings.set(Setting::kSimplifiedKeyboardLayout, 5);
+  settings.set(Setting::kDigitPicks, 0);
   controller.showMode();
   assert(client.indicator == "拼半簡");
   client.committed.clear();
@@ -7791,6 +7820,7 @@ int main(int argc, char** argv) {
   controller.toggleSimplified();
   assert(client.marked == nihao && client.indicator == "ㄅ半繁");
   EscapeAll(controller, client);
+  settings.remove(Setting::kDigitPicks);
   settings.remove(Setting::kSimplifiedKeyboardLayout);
   settings.remove(Setting::kTraditional);
   settings.set(Setting::kSimplified, 0);
@@ -7889,6 +7919,7 @@ int main(int argc, char** argv) {
     host.typed = test.typed;
     MemorySettings prefs;
     prefs.set(test.setting, test.value);
+    prefs.set(Setting::kDigitPicks, 0);
     Environment local = env;
     local.settings = &prefs;
     local.userPhrasesPath = phrases249;
@@ -9895,6 +9926,7 @@ int main(int argc, char** argv) {
       Type(ctrl, "womingtianqu");
       ctrl.handleKey(Special(ProjectKey::Key::kHome));
       ctrl.handleKey(Special(ProjectKey::Key::kRight));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
       pickCandidate(ctrl, "星期五");
       assert(host.sentence == "我星期五去");
       assert(ctrl.handleKey(Special(ProjectKey::Key::kSpace)));
@@ -9921,6 +9953,7 @@ int main(int argc, char** argv) {
       Type(ctrl, "womingtian");
       ctrl.handleKey(Special(ProjectKey::Key::kHome));
       ctrl.handleKey(Special(ProjectKey::Key::kRight));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
       pickCandidate(ctrl, "星期五");
       ctrl.handleKey(Special(ProjectKey::Key::kReturn));
       assert(host.committed == "wo星期五" && local.personal->empty());
@@ -9942,6 +9975,7 @@ int main(int argc, char** argv) {
       Controller ctrl(local, host);
       Type(ctrl, "womingtian");
       ctrl.handleKey(Special(ProjectKey::Key::kHome));
+      ctrl.handleKey(Special(ProjectKey::Key::kRight));
       ctrl.handleKey(Special(ProjectKey::Key::kRight));
       pickCandidate(ctrl, "星期五");
       ctrl.handleKey(Special(ProjectKey::Key::kEnd));
@@ -12554,6 +12588,101 @@ int main(int argc, char** argv) {
       assert(zhCtrl.handleKey(Special(ProjectKey::Key::kDown)) && zhCtrl.candidates() == questionMarks);
       EscapeAll(zhCtrl, zhClient);
     }
+  }
+
+  // Independent PinyinSession mainstream UX suite (defaults, paging, 以詞定字, letter cursor, preedit styles, isolation).
+  {
+    MemorySettings pyPrefs;
+    assert(pyPrefs.flag(Setting::kDigitPicks));
+    assert(pyPrefs.flag(Setting::kPinyinAbbreviated));
+    assert(!pyPrefs.flag(Setting::kAbbreviated));
+    assert(pyPrefs.get(Setting::kPinyinPreeditStyle) == 0);
+    assert(!pyPrefs.flag(Setting::kPinyinCommaPeriodPaging));
+    assert(pyPrefs.flag(Setting::kPinyinBracketFirstLast));
+
+    pyPrefs.set(Setting::kKeyboardLayout, 5);  // 漢語拼音
+    Environment pyEnv = env;
+    pyEnv.settings = &pyPrefs;
+    pyEnv.userModel = ProjectKey::NewUserModel();
+    pyEnv.pinyinUserModel = ProjectKey::NewUserModel();
+    pyEnv.userChoices = std::make_shared<UserChoices>();
+    pyEnv.pinyinUserChoices = std::make_shared<UserChoices>();
+    FakeClient pyClient;
+    Controller pyCtrl(pyEnv, pyClient);
+
+    // 1. Abbreviated initials work out of the box (nh -> 你好), numbered row shown immediately, no Zhuyin leakage.
+    Type(pyCtrl, "nh");
+    assert(pyClient.panelVisible && pyClient.panel.selectedRow == 0 && !pyClient.panel.rows.empty());
+    assert(!pyClient.panel.showsProof);
+    assert(pyClient.marked == "n h");
+    assert(std::find(pyCtrl.candidates().begin(), pyCtrl.candidates().end(), "你好") != pyCtrl.candidates().end());
+    for (const std::string& cand : pyCtrl.candidates()) {
+      for (uint32_t cp : CharModel::CodePoints(cand)) {
+        assert(!(cp >= 0x3105 && cp <= 0x312F));
+      }
+    }
+    EscapeAll(pyCtrl, pyClient);
+
+    // 2. - / = paging by default; , / . commit punctuation when kPinyinCommaPeriodPaging=0, page when =1.
+    Type(pyCtrl, "shi");
+    assert(pyClient.panelVisible && pyClient.panel.pageLabel.starts_with("1/"));
+    std::string page1First = pyClient.panel.rows[0][0];
+    assert(pyCtrl.handleKey(Press("=")) && pyClient.panel.pageLabel.starts_with("2/"));
+    assert(pyClient.panel.rows[0][0] != page1First);
+    assert(pyCtrl.handleKey(Press("-")) && pyClient.panel.pageLabel.starts_with("1/"));
+    assert(pyClient.panel.rows[0][0] == page1First);
+    pyClient.committed.clear();
+    assert(pyCtrl.handleKey(Press(",")) && pyClient.marked.empty() && pyClient.committed.ends_with("，"));
+    pyPrefs.set(Setting::kPinyinCommaPeriodPaging, 1);
+    Type(pyCtrl, "shi");
+    assert(pyCtrl.handleKey(Press(".")) && pyClient.panel.pageLabel.starts_with("2/"));
+    assert(pyCtrl.handleKey(Press(",")) && pyClient.panel.pageLabel.starts_with("1/"));
+    EscapeAll(pyCtrl, pyClient);
+    pyPrefs.remove(Setting::kPinyinCommaPeriodPaging);
+
+    // 3. [ / ] 以詞定字 selects first or last character of highlighted multi-char candidate; idle [ / ] type 「 / 」.
+    pyClient.committed.clear();
+    assert(pyCtrl.handleKey(Press("[")) && pyClient.committed == "「" && pyClient.marked.empty());
+    assert(pyCtrl.handleKey(Press("]")) && pyClient.committed == "「」" && pyClient.marked.empty());
+    pyClient.committed.clear();
+    Type(pyCtrl, "nihao");
+    assert(pyClient.panel.rows[0][0] == "你好");
+    assert(pyCtrl.handleKey(Press("[")) && pyClient.marked.empty() && pyClient.committed == "你");
+    pyClient.committed.clear();
+    Type(pyCtrl, "nihao");
+    assert(pyCtrl.handleKey(Press("]")) && pyClient.marked.empty() && pyClient.committed == "好");
+    pyClient.committed.clear();
+    pyPrefs.set(Setting::kPinyinBracketFirstLast, 0);
+    Type(pyCtrl, "nihao");
+    assert(pyCtrl.handleKey(Press("[")) && pyClient.marked.empty() && pyClient.committed == "你好「");
+    pyPrefs.remove(Setting::kPinyinBracketFirstLast);
+
+    // 4. Letter-level cursor mid-word typo correction: niho -> Left -> 'a' -> nihao -> Space -> 你好.
+    pyClient.committed.clear();
+    Type(pyCtrl, "niho");
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kLeft)));
+    assert(pyCtrl.handleKey(Press("a")));
+    assert(pyClient.marked == "ni hao");
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kSpace)) && pyClient.committed == "你好" && pyClient.marked.empty());
+
+    // 5. Preedit Style 1 (Microsoft / macOS Pinyin): inline predicted Hanzi + top Pinyin spelling bar with ‸ caret.
+    pyPrefs.set(Setting::kPinyinPreeditStyle, 1);
+    pyClient.committed.clear();
+    Type(pyCtrl, "nihao");
+    assert(pyClient.marked == "你好" && pyClient.panel.spelling == "ni hao" && pyClient.panel.selectedRow == 0);
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kLeft)) && pyClient.panel.spelling == "ni ha‸o");
+    assert(pyCtrl.handleKey(Special(ProjectKey::Key::kSpace)) && pyClient.committed == "你好" && pyClient.marked.empty());
+    pyPrefs.remove(Setting::kPinyinPreeditStyle);
+
+    // 6. Clean 3-IME session switching: Pinyin -> Zhuyin -> Pinyin without state leakage.
+    pyPrefs.set(Setting::kKeyboardLayout, 0);
+    Type(pyCtrl, "su3cl3");
+    assert(pyClient.marked == "你好");
+    EscapeAll(pyCtrl, pyClient);
+    pyPrefs.set(Setting::kKeyboardLayout, 5);
+    Type(pyCtrl, "nihao");
+    assert(pyClient.marked == "ni hao" && pyClient.panel.rows[0][0] == "你好");
+    EscapeAll(pyCtrl, pyClient);
   }
 
   std::printf("ControllerTest passed\n");
