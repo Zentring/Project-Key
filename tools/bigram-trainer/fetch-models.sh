@@ -31,7 +31,7 @@
 # japanese.sha256, which the update check does not look at: they change only with a new program.
 set -eu
 cd "$(dirname "$0")"
-TAG=modelsv3-2027-01-01
+TAG=modelsv3-2027-01-02
 URL=https://github.com/KoukeNeko/Project-Key/releases/download/$TAG
 tmp=.cache.tmp.$$
 trap 'rm -rf "$tmp"' EXIT

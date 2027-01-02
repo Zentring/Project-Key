@@ -14,7 +14,7 @@ namespace ProjectKey {
 
 // GitHub release tag prefix for downloadable dictionary and context models (tools/bigram-trainer/fetch-models.sh).
 // Bumped from "modelsv2-" to "modelsv3-" (not starting with "models-" or "modelsv2-") for the multi-stage
-// three-model reranker pack (PKSM0003 16L + PKBM0003 phonetic 24L + PKBP0002 dual-head BPE 20L)
+// three-model reranker pack (PKSM0003 16L + PKBM0003 phonetic 24L + PKBP0002 dual-head BPE 24L)
 // so older installed releases never download formats their engine cannot load.
 inline constexpr const char* kModelsReleasePrefix = "modelsv3-";
 
